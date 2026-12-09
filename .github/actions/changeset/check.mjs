@@ -42,11 +42,17 @@ export function globToRegExp(pattern) {
   for (let index = 0; index < glob.length; index += 1) {
     const char = glob[index];
     const atSegmentStart = index === 0 || glob[index - 1] === "/";
-    if (char === "/" && glob.slice(index + 1) === "**") {
-      // `dir/**` also matches `dir` itself, as picomatch does.
+    const lastSegment = glob.slice(glob.lastIndexOf("/", index - 1) + 1, index);
+    if (char === "/" && glob.slice(index + 1) === "**" && !/[*?{]/.test(lastSegment)) {
+      // `dir/**` also matches `dir` itself, as picomatch does for a literal dir.
       source += `(?:/${segment}(?:/${segment})*)?`;
       index += 2;
-    } else if (char === "*" && glob[index + 1] === "*" && atSegmentStart) {
+    } else if (
+      char === "*" &&
+      glob[index + 1] === "*" &&
+      atSegmentStart &&
+      (glob[index + 2] === "/" || index + 2 === glob.length)
+    ) {
       if (glob[index + 2] === "/") {
         source += `(?:${segment}/)*`;
         index += 2;
@@ -120,18 +126,22 @@ export function readConfig(raw) {
 export function parseChangeset(content) {
   const lines = content.replace(/^\uFEFF/, "").trimStart().split(/\r?\n/);
   if (lines[0].trim() !== "---") throw new Error("missing front matter");
-  const close = lines.findIndex((line, index) => index > 0 && ["---", "..."].includes(line.trim()));
+  const close = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
   if (close === -1) throw new Error("unterminated front matter");
   const releases = [];
   for (const line of lines.slice(1, close)) {
-    const text = line.trim();
-    if (text === "" || text.startsWith("#")) continue;
+    const text = line.trimEnd();
+    if (text.trim() === "" || text.trim().startsWith("#")) continue;
+    if (/^\s/.test(text)) throw new Error(`indented front matter line ${JSON.stringify(line)}`);
     const match =
-      /^(?:"([^"\\]+)"|'([^']+)'|([^\s:'"#@`!&*|>%{}[\],?-][^:#]*?))\s*:\s+(?:"([a-z]+)"|'([a-z]+)'|([a-z]+))\s*(?:#.*)?$/.exec(
+      /^(?:"([^"\\]+)"|'([^']+)'|([^\s:'"#@`!&*|>%{}[\],?-][^:#]*?))\s*:\s+(?:"([a-z]+)"|'([a-z]+)'|([a-z]+))(?:\s+#.*)?$/.exec(
         text
       );
     if (!match) throw new Error(`cannot read front matter line ${JSON.stringify(line)}`);
     const name = match[1] ?? match[2] ?? match[3];
+    if (match[3] !== undefined && /^(?:~|null|Null|NULL|_)$/.test(name)) {
+      throw new Error(`${name} is not a package name`);
+    }
     const type = match[4] ?? match[5] ?? match[6];
     if (releases.some((release) => release.name === name)) throw new Error(`${name} is listed twice`);
     if (!BUMPS.has(type) && type !== "none") throw new Error(`${name} has unknown bump ${type}`);
@@ -156,9 +166,9 @@ export function isChangesetFile(path) {
  * changes: [{ status, path }] from `git diff --name-status --no-renames base...head`.
  * changesets: [{ path, releases } | { path, error }] for each changeset the PR added or modified.
  * pr: { author, headRef, headRepo, baseRepo }.
- * head: optional { config, packages } read from the head commit. Changeset names
- * may refer to packages the PR adds, renames, or starts versioning; what needs a
- * changeset still comes from the base.
+ * head: { config, packages } read from the head commit. Changeset names must
+ * resolve there, where `changeset version` will run; what needs a changeset
+ * still comes from the base.
  */
 export function evaluate({ config, packages, changes, changesets, pr, head }) {
   const sameRepo = Boolean(pr.headRepo) && pr.headRepo === pr.baseRepo;
@@ -233,10 +243,11 @@ export function evaluate({ config, packages, changes, changesets, pr, head }) {
     }
     if (changeset.releases.length === 0) empty = true;
     for (const { name, type } of changeset.releases) {
-      const candidates = [
-        ...packages.filter((pkg) => pkg.name === name).map((pkg) => versioned(pkg)),
-        ...(head?.packages ?? []).filter((pkg) => pkg.name === name).map((pkg) => isVersioned(head.config, pkg)),
-      ];
+      // `changeset version` runs on the head layout, so names must resolve there.
+      const layout = head ?? { config, packages };
+      const candidates = layout.packages
+        .filter((pkg) => pkg.name === name)
+        .map((pkg) => isVersioned(layout.config, pkg));
       if (candidates.length === 0) errors.push(`${changeset.path}: ${name} is not a package in this repository`);
       else if (!candidates.includes(true)) errors.push(`${changeset.path}: ${name} is not versioned by Changesets`);
       else if (BUMPS.has(type)) named.set(name, type);
@@ -381,16 +392,10 @@ export function run(env = process.env, root = process.cwd()) {
         return { path, error: error.message };
       }
     });
-  let head;
-  try {
-    const headTree = commitTree(root, env.HEAD_SHA);
-    head = {
-      config: readConfig(JSON.parse(headTree.readFile(".changeset/config.json"))),
-      packages: readPackages(headTree),
-    };
-  } catch {
-    head = undefined; // An unreadable head layout only narrows which names are accepted.
-  }
+  const headTree = commitTree(root, env.HEAD_SHA);
+  const headConfig = headTree.readFile(".changeset/config.json");
+  if (headConfig === undefined) throw new Error("The pull request removes .changeset/config.json");
+  const head = { config: readConfig(JSON.parse(headConfig)), packages: readPackages(headTree) };
   return evaluate({
     config,
     packages,

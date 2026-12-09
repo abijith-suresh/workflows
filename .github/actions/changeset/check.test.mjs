@@ -24,6 +24,11 @@ describe("globToRegExp", () => {
     ["./src/**", "src/a.ts", true],
     ["src/**", "src", true],
     ["src/**", "srcx", false],
+    ["*/**", "a.ts", false],
+    ["src/**.ts", "src/x/y.ts", false],
+    ["src/**.ts", "src/y.ts", true],
+    ["src/a*/**", "src/ab.ts", false],
+    ["src/a*/**", "src/ab/c.ts", true],
   ];
   for (const [glob, path, expected] of cases) {
     test(`${glob} ${expected ? "matches" : "does not match"} ${path}`, () => {
@@ -50,8 +55,8 @@ describe("parseChangeset", () => {
   test("reads an empty changeset", () => {
     assert.deepEqual(parseChangeset("---\n---\n"), []);
   });
-  test("accepts a leading blank line and a ... end", () => {
-    assert.deepEqual(parseChangeset('\n---\n"a": patch\n...\n'), [{ name: "a", type: "patch" }]);
+  test("accepts a leading blank line", () => {
+    assert.deepEqual(parseChangeset('\n---\n"a": patch\n---\n'), [{ name: "a", type: "patch" }]);
   });
   test("reads quoted bumps", () => {
     assert.deepEqual(parseChangeset('---\n"a": "patch"\n---\n'), [{ name: "a", type: "patch" }]);
@@ -60,6 +65,10 @@ describe("parseChangeset", () => {
     assert.throws(() => parseChangeset('---\n"a": patch\n"a": minor\n---\n'), /twice/);
     assert.throws(() => parseChangeset("---\n@x/cli: patch\n---\n"));
     assert.throws(() => parseChangeset('---\n"a":patch\n---\n'));
+    assert.throws(() => parseChangeset('---\n"a": patch\n...\n\nSummary\n'));
+    assert.throws(() => parseChangeset('---\n  "a": patch\n"b": minor\n---\n'));
+    assert.throws(() => parseChangeset('---\n"a": patch#x\n---\n'));
+    assert.deepEqual(parseChangeset('---\n"a": patch # note\n---\n'), [{ name: "a", type: "patch" }]);
   });
   test("rejects missing front matter and unknown bumps", () => {
     assert.throws(() => parseChangeset("no front matter"));
@@ -188,6 +197,13 @@ describe("evaluate", () => {
     const changes = modified("packages/new/index.ts");
     assert.equal(evaluate({ config, packages, changes, changesets: added, pr, head }).ok, true);
     assert.equal(evaluate({ config, packages, changes, changesets: added, pr }).ok, false);
+  });
+  test("a changeset naming a package gone at head fails", () => {
+    const old = [{ path: ".changeset/a.md", releases: [{ name: "@x/cli", type: "major" }] }];
+    const head = { config, packages: packages.filter((pkg) => pkg.name !== "@x/cli") };
+    const result = evaluate({ config, packages, changes: modified("apps/cli/src/a.ts"), changesets: old, pr, head });
+    assert.equal(result.ok, false);
+    assert.match(result.message, /not a package/);
   });
   test("ignored packages need nothing", () => {
     const ignoring = readConfig({ privatePackages: false, ignore: ["@x/*"] });
