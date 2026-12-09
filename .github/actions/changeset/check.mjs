@@ -111,8 +111,13 @@ export function readConfig(raw) {
   }
   // Changesets 4 versions private packages only when privatePackages.version is true.
   const versionPrivate = config.privatePackages?.version === true;
+  const groups = [...(config.fixed ?? []), ...(config.linked ?? [])];
+  if (!groups.every((group) => Array.isArray(group) && group.every((entry) => typeof entry === "string"))) {
+    throw new Error(".changeset/config.json fixed and linked must be arrays of string arrays");
+  }
   return {
     baseBranch: config.baseBranch ?? "main",
+    groupPatterns: groups.flat(),
     changedFile: compilePatterns(changedFilePatterns),
     ignored: compilePatterns(ignore),
     versionPrivate,
@@ -165,12 +170,13 @@ export function isChangesetFile(path) {
  * packages: [{ name, dir, private, dependencies: string[] }] with dir "." for a single-package repo.
  * changes: [{ status, path }] from `git diff --name-status --no-renames base...head`.
  * changesets: [{ path, releases } | { path, error }] for each changeset the PR added or modified.
+ * pending: the same for every changeset in the head tree, which `changeset version` will read.
  * pr: { author, headRef, headRepo, baseRepo }.
  * head: { config, packages } read from the head commit. Changeset names must
  * resolve there, where `changeset version` will run; what needs a changeset
  * still comes from the base.
  */
-export function evaluate({ config, packages, changes, changesets, pr, head }) {
+export function evaluate({ config, packages, changes, changesets, pr, head, pending = changesets }) {
   const sameRepo = Boolean(pr.headRepo) && pr.headRepo === pr.baseRepo;
 
   if (sameRepo && pr.author === "dependabot[bot]") {
@@ -233,24 +239,42 @@ export function evaluate({ config, packages, changes, changesets, pr, head }) {
     }
   }
 
+  // `changeset version` runs on the head layout over every pending changeset, so
+  // each name in each of them, and each fixed or linked entry, must resolve there.
+  const layout = head ?? { config, packages };
   const errors = [];
-  const named = new Map();
-  let empty = false;
-  for (const changeset of changesets) {
+  for (const changeset of pending) {
     if (changeset.error) {
       errors.push(`${changeset.path}: ${changeset.error}`);
       continue;
     }
-    if (changeset.releases.length === 0) empty = true;
-    for (const { name, type } of changeset.releases) {
-      // `changeset version` runs on the head layout, so names must resolve there.
-      const layout = head ?? { config, packages };
+    for (const { name } of changeset.releases) {
       const candidates = layout.packages
         .filter((pkg) => pkg.name === name)
         .map((pkg) => isVersioned(layout.config, pkg));
       if (candidates.length === 0) errors.push(`${changeset.path}: ${name} is not a package in this repository`);
       else if (!candidates.includes(true)) errors.push(`${changeset.path}: ${name} is not versioned by Changesets`);
-      else if (BUMPS.has(type)) named.set(name, type);
+    }
+  }
+  for (const entry of layout.config.groupPatterns ?? []) {
+    let pattern;
+    try {
+      pattern = globToRegExp(entry);
+    } catch (error) {
+      errors.push(`.changeset/config.json: ${error.message}`);
+      continue;
+    }
+    if (!layout.packages.some((pkg) => pattern.test(pkg.name))) {
+      errors.push(`.changeset/config.json: fixed or linked entry ${entry} does not match any package`);
+    }
+  }
+  const named = new Map();
+  let empty = false;
+  for (const changeset of changesets) {
+    if (changeset.error) continue;
+    if (changeset.releases.length === 0) empty = true;
+    for (const { name, type } of changeset.releases) {
+      if (BUMPS.has(type)) named.set(name, type);
     }
   }
   if (errors.length > 0) {
@@ -296,6 +320,9 @@ export function readPackages(tree) {
   };
   const rootManifest = readJson("package.json");
   if (!rootManifest) throw new Error("Missing root package.json");
+  if (tree.readFile("pnpm-workspace.yaml") !== undefined) {
+    throw new Error("pnpm-workspace.yaml is not supported: list workspaces in package.json");
+  }
   const workspaces = Array.isArray(rootManifest.workspaces)
     ? rootManifest.workspaces
     : rootManifest.workspaces?.packages;
@@ -383,15 +410,21 @@ export function run(env = process.env, root = process.cwd()) {
   for (let index = 0; index + 1 < fields.length; index += 2) {
     changes.push({ status: fields[index], path: fields[index + 1] });
   }
-  const changesets = changes
-    .filter(({ status, path }) => (status === "A" || status === "M") && isChangesetFile(path))
-    .map(({ path }) => {
-      try {
-        return { path, releases: parseChangeset(git(root, ["show", `${env.HEAD_SHA}:${path}`])) };
-      } catch (error) {
-        return { path, error: error.message };
-      }
-    });
+  const readChangeset = (path) => {
+    try {
+      return { path, releases: parseChangeset(git(root, ["show", `${env.HEAD_SHA}:${path}`])) };
+    } catch (error) {
+      return { path, error: error.message };
+    }
+  };
+  const pending = git(root, ["ls-tree", "-z", "--name-only", env.HEAD_SHA, "--", ".changeset/"])
+    .split("\0")
+    .filter(isChangesetFile)
+    .map(readChangeset);
+  const touched = new Set(
+    changes.filter(({ status }) => status === "A" || status === "M").map(({ path }) => path)
+  );
+  const changesets = pending.filter(({ path }) => touched.has(path));
   const headTree = commitTree(root, env.HEAD_SHA);
   const headConfig = headTree.readFile(".changeset/config.json");
   if (headConfig === undefined) throw new Error("The pull request removes .changeset/config.json");
@@ -401,6 +434,7 @@ export function run(env = process.env, root = process.cwd()) {
     packages,
     changes,
     changesets,
+    pending,
     head,
     pr: {
       author: env.PR_AUTHOR,

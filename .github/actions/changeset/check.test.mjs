@@ -307,6 +307,34 @@ describe("run against a git repository", () => {
     assert.equal(run(env(base, head), root).ok, true);
   });
 
+  test("a rename that strands a changeset pending on main fails", (t) => {
+    const { root } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const base = commit(root, { ".changeset/pending.md": '---\n"@x/cli": minor\n---\n\nPending.\n' });
+    const head = commit(root, {
+      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0", dependencies: { "@x/core": "*" } },
+      ".changeset/rename.md": '---\n"@x/renamed": major\n---\n\nRename.\n',
+    });
+    const result = run(env(base, head), root);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /pending.md: @x\/cli is not a package/);
+  });
+
+  test("a fixed group that no longer matches a package fails", (t) => {
+    const { root } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const base = commit(root, {
+      ".changeset/config.json": { privatePackages: false, changedFilePatterns: ["**", "!test/**"], fixed: [["@x/cli"]] },
+    });
+    const head = commit(root, {
+      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0" },
+      ".changeset/rename.md": '---\n"@x/renamed": major\n---\n\nRename.\n',
+    });
+    const result = run(env(base, head), root);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /fixed or linked entry @x\/cli/);
+  });
+
   test("fails closed without a Changesets config", (t) => {
     const { root, base } = setup();
     t.after(() => rmSync(root, { recursive: true, force: true }));
