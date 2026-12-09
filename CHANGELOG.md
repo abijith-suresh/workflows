@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.10.0](https://github.com/abijith-suresh/workflows/compare/v0.9.0...v0.10.0) (2026-12-09)
+
+
+### Features
+
+* **changeset:** add a shared changeset check action ([#59](https://github.com/abijith-suresh/workflows/issues/59)) ([cadc890](https://github.com/abijith-suresh/workflows/commit/cadc890027983d4a3a4d0db187c7161779b80713))
+
 ## [0.9.0](https://github.com/abijith-suresh/workflows/compare/0.8.1...v0.9.0) (2026-11-04)
 
 
