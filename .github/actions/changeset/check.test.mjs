@@ -22,6 +22,8 @@ describe("globToRegExp", () => {
     ["src/**", "src/.hidden/x.ts", false],
     ["@scope/*", "@scope/site", true],
     ["./src/**", "src/a.ts", true],
+    ["src/**", "src", true],
+    ["src/**", "srcx", false],
   ];
   for (const [glob, path, expected] of cases) {
     test(`${glob} ${expected ? "matches" : "does not match"} ${path}`, () => {
@@ -31,7 +33,7 @@ describe("globToRegExp", () => {
 });
 
 test("globToRegExp rejects syntax it does not support", () => {
-  for (const glob of ["src/**/*.[jt]s", "*.+(ts|js)", "src/@(a|b).ts", "a\\b", "{a,b"]) {
+  for (const glob of ["src/**/*.[jt]s", "*.+(ts|js)", "src/@(a|b).ts", "a\\b", "{a,b", "{1..3}.js"]) {
     assert.throws(() => globToRegExp(glob), undefined, glob);
   }
 });
@@ -47,6 +49,9 @@ describe("parseChangeset", () => {
   });
   test("reads an empty changeset", () => {
     assert.deepEqual(parseChangeset("---\n---\n"), []);
+  });
+  test("accepts a leading blank line and a ... end", () => {
+    assert.deepEqual(parseChangeset('\n---\n"a": patch\n...\n'), [{ name: "a", type: "patch" }]);
   });
   test("reads quoted bumps", () => {
     assert.deepEqual(parseChangeset('---\n"a": "patch"\n---\n'), [{ name: "a", type: "patch" }]);
@@ -174,6 +179,16 @@ describe("evaluate", () => {
     const result = evaluate({ config: readConfig({}), packages: unversioned, changes: modified("apps/m/a.ts"), changesets: [], pr });
     assert.equal(result.ok, true);
   });
+  test("a changeset may name a package the pull request adds or starts versioning", () => {
+    const added = [{ path: ".changeset/a.md", releases: [{ name: "@x/new", type: "minor" }] }];
+    const head = {
+      config,
+      packages: [...packages, { name: "@x/new", dir: "packages/new", private: false, hasVersion: true, dependencies: [] }],
+    };
+    const changes = modified("packages/new/index.ts");
+    assert.equal(evaluate({ config, packages, changes, changesets: added, pr, head }).ok, true);
+    assert.equal(evaluate({ config, packages, changes, changesets: added, pr }).ok, false);
+  });
   test("ignored packages need nothing", () => {
     const ignoring = readConfig({ privatePackages: false, ignore: ["@x/*"] });
     const result = evaluate({ config: ignoring, packages, changes: modified("apps/cli/src/a.ts"), changesets: [], pr });
@@ -254,6 +269,26 @@ describe("run against a git repository", () => {
       "apps/cli/src/index.ts": "2",
     });
     assert.equal(run(env(base, head), root).ok, false);
+  });
+
+  test("finds packages in directories with special characters", (t) => {
+    const { root } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const base = commit(root, { "packages/café/package.json": { name: "@x/cafe", version: "1.0.0" } });
+    const head = commit(root, { "packages/café/index.ts": "1" });
+    const result = run(env(base, head), root);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /@x\/cafe/);
+  });
+
+  test("a changeset may name the package's new name after a rename", (t) => {
+    const { root, base } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const head = commit(root, {
+      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0", dependencies: { "@x/core": "*" } },
+      ".changeset/rename.md": '---\n"@x/renamed": major\n---\n\nRename.\n',
+    });
+    assert.equal(run(env(base, head), root).ok, true);
   });
 
   test("fails closed without a Changesets config", (t) => {

@@ -33,7 +33,7 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependenc
  */
 export function globToRegExp(pattern) {
   const glob = pattern.replace(/^\.\//, "");
-  if (/[[\]()\\!]/.test(glob)) {
+  if (/[[\]()\\!]/.test(glob) || /\{[^}]*\.\.[^}]*\}/.test(glob)) {
     throw new Error(`Unsupported glob ${JSON.stringify(pattern)}: use **, *, ?, {a,b} and a leading !`);
   }
   const segment = "(?!\\.)[^/]*";
@@ -42,7 +42,11 @@ export function globToRegExp(pattern) {
   for (let index = 0; index < glob.length; index += 1) {
     const char = glob[index];
     const atSegmentStart = index === 0 || glob[index - 1] === "/";
-    if (char === "*" && glob[index + 1] === "*" && atSegmentStart) {
+    if (char === "/" && glob.slice(index + 1) === "**") {
+      // `dir/**` also matches `dir` itself, as picomatch does.
+      source += `(?:/${segment}(?:/${segment})*)?`;
+      index += 2;
+    } else if (char === "*" && glob[index + 1] === "*" && atSegmentStart) {
       if (glob[index + 2] === "/") {
         source += `(?:${segment}/)*`;
         index += 2;
@@ -114,9 +118,9 @@ export function readConfig(raw) {
  * simple `"name": bump` form does not cover, so an odd file fails closed.
  */
 export function parseChangeset(content) {
-  const lines = content.replace(/^﻿/, "").split(/\r?\n/);
+  const lines = content.replace(/^\uFEFF/, "").trimStart().split(/\r?\n/);
   if (lines[0].trim() !== "---") throw new Error("missing front matter");
-  const close = lines.findIndex((line, index) => index > 0 && line.trim() === "---");
+  const close = lines.findIndex((line, index) => index > 0 && ["---", "..."].includes(line.trim()));
   if (close === -1) throw new Error("unterminated front matter");
   const releases = [];
   for (const line of lines.slice(1, close)) {
@@ -136,6 +140,10 @@ export function parseChangeset(content) {
   return releases;
 }
 
+/** Mirrors Changesets' shouldSkipPackage, inverted. */
+const isVersioned = (config, pkg) =>
+  pkg.hasVersion && (config.versionPrivate || !pkg.private) && !config.ignored(pkg.name);
+
 /** True for a file Changesets reads as a changeset: `.changeset/<name>.md`, not README. */
 export function isChangesetFile(path) {
   return /^\.changeset\/[^/.][^/]*\.md$/.test(path) && !/^\.changeset\/readme\.md$/i.test(path);
@@ -148,8 +156,11 @@ export function isChangesetFile(path) {
  * changes: [{ status, path }] from `git diff --name-status --no-renames base...head`.
  * changesets: [{ path, releases } | { path, error }] for each changeset the PR added or modified.
  * pr: { author, headRef, headRepo, baseRepo }.
+ * head: optional { config, packages } read from the head commit. Changeset names
+ * may refer to packages the PR adds, renames, or starts versioning; what needs a
+ * changeset still comes from the base.
  */
-export function evaluate({ config, packages, changes, changesets, pr }) {
+export function evaluate({ config, packages, changes, changesets, pr, head }) {
   const sameRepo = Boolean(pr.headRepo) && pr.headRepo === pr.baseRepo;
 
   if (sameRepo && pr.author === "dependabot[bot]") {
@@ -174,9 +185,7 @@ export function evaluate({ config, packages, changes, changesets, pr }) {
     }
   }
 
-  // Mirrors Changesets' shouldSkipPackage.
-  const versioned = (pkg) =>
-    pkg.hasVersion && (config.versionPrivate || !pkg.private) && !config.ignored(pkg.name);
+  const versioned = (pkg) => isVersioned(config, pkg);
 
   const changed = new Map();
   for (const { path } of changes) {
@@ -224,9 +233,12 @@ export function evaluate({ config, packages, changes, changesets, pr }) {
     }
     if (changeset.releases.length === 0) empty = true;
     for (const { name, type } of changeset.releases) {
-      const pkg = packages.find((candidate) => candidate.name === name);
-      if (!pkg) errors.push(`${changeset.path}: ${name} is not a package in this repository`);
-      else if (!versioned(pkg)) errors.push(`${changeset.path}: ${name} is not versioned by Changesets`);
+      const candidates = [
+        ...packages.filter((pkg) => pkg.name === name).map((pkg) => versioned(pkg)),
+        ...(head?.packages ?? []).filter((pkg) => pkg.name === name).map((pkg) => isVersioned(head.config, pkg)),
+      ];
+      if (candidates.length === 0) errors.push(`${changeset.path}: ${name} is not a package in this repository`);
+      else if (!candidates.includes(true)) errors.push(`${changeset.path}: ${name} is not versioned by Changesets`);
       else if (BUMPS.has(type)) named.set(name, type);
     }
   }
@@ -240,7 +252,12 @@ export function evaluate({ config, packages, changes, changesets, pr }) {
   if (empty) {
     return { ok: true, message: "Empty changeset: this pull request releases nothing." };
   }
-  const missing = [...required].filter(([name]) => !named.has(name));
+  // A renamed package keeps its directory, so its new name covers it.
+  const headName = new Map((head?.packages ?? []).map((pkg) => [pkg.dir, pkg.name]));
+  const dirOf = new Map(packages.map((pkg) => [pkg.name, pkg.dir]));
+  const missing = [...required].filter(
+    ([name]) => !named.has(name) && !named.has(headName.get(dirOf.get(name)))
+  );
   if (missing.length === 0) {
     return { ok: true, message: `Changeset covers ${[...required.keys()].join(", ")}.` };
   }
@@ -308,15 +325,25 @@ function git(root, args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
+function objectType(root, object) {
+  try {
+    return execFileSync("git", ["cat-file", "-t", object], {
+      cwd: root,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+  } catch {
+    return undefined;
+  }
+}
+
 /** Read files from one commit without checking it out. */
 function commitTree(root, sha) {
   return {
-    readFile: (path) => {
-      const listed = git(root, ["ls-tree", "--name-only", sha, "--", path]).trim();
-      return listed === path ? git(root, ["show", `${sha}:${path}`]) : undefined;
-    },
+    readFile: (path) =>
+      objectType(root, `${sha}:${path}`) === "blob" ? git(root, ["show", `${sha}:${path}`]) : undefined,
     listDirs: (dir) => {
-      if (git(root, ["ls-tree", "--name-only", sha, "--", dir]).trim() !== dir) return [];
+      if (objectType(root, `${sha}:${dir}`) !== "tree") return [];
       return git(root, ["ls-tree", "-z", "-d", "--name-only", `${sha}:${dir}`])
         .split("\0")
         .filter(Boolean);
@@ -354,11 +381,22 @@ export function run(env = process.env, root = process.cwd()) {
         return { path, error: error.message };
       }
     });
+  let head;
+  try {
+    const headTree = commitTree(root, env.HEAD_SHA);
+    head = {
+      config: readConfig(JSON.parse(headTree.readFile(".changeset/config.json"))),
+      packages: readPackages(headTree),
+    };
+  } catch {
+    head = undefined; // An unreadable head layout only narrows which names are accepted.
+  }
   return evaluate({
     config,
     packages,
     changes,
     changesets,
+    head,
     pr: {
       author: env.PR_AUTHOR,
       headRef: env.HEAD_REF,
