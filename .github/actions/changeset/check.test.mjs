@@ -234,7 +234,7 @@ describe("run against a git repository", () => {
     write(root, {
       "package.json": { name: "root", private: true, workspaces: ["apps/*", "packages/*"] },
       ".changeset/config.json": { privatePackages: false, changedFilePatterns: ["**", "!test/**"] },
-      "apps/cli/package.json": { name: "@x/cli", version: "1.0.0", dependencies: { "@x/core": "*" } },
+      "apps/cli/package.json": { name: "@x/cli", version: "1.0.0", devDependencies: { "@x/core": "*" } },
       "apps/cli/src/index.ts": "1",
       "apps/site/package.json": { name: "@x/site", version: "0.0.0", private: true },
       "packages/core/package.json": { name: "@x/core", version: "0.0.0", private: true },
@@ -301,7 +301,7 @@ describe("run against a git repository", () => {
     const { root, base } = setup();
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const head = commit(root, {
-      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0", dependencies: { "@x/core": "*" } },
+      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0", devDependencies: { "@x/core": "*" } },
       ".changeset/rename.md": '---\n"@x/renamed": major\n---\n\nRename.\n',
     });
     assert.equal(run(env(base, head), root).ok, true);
@@ -312,7 +312,7 @@ describe("run against a git repository", () => {
     t.after(() => rmSync(root, { recursive: true, force: true }));
     const base = commit(root, { ".changeset/pending.md": '---\n"@x/cli": minor\n---\n\nPending.\n' });
     const head = commit(root, {
-      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0", dependencies: { "@x/core": "*" } },
+      "apps/cli/package.json": { name: "@x/renamed", version: "1.0.0", devDependencies: { "@x/core": "*" } },
       ".changeset/rename.md": '---\n"@x/renamed": major\n---\n\nRename.\n',
     });
     const result = run(env(base, head), root);
@@ -333,6 +333,18 @@ describe("run against a git repository", () => {
     const result = run(env(base, head), root);
     assert.equal(result.ok, false);
     assert.match(result.message, /fixed or linked entry @x\/cli/);
+  });
+
+  test("a versioned package depending at runtime on an unversioned one fails", (t) => {
+    const { root, base } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const head = commit(root, {
+      "apps/cli/package.json": { name: "@x/cli", version: "1.0.0", dependencies: { "@x/core": "*" } },
+      ".changeset/dep.md": '---\n"@x/cli": patch\n---\n\nDep.\n',
+    });
+    const result = run(env(base, head), root);
+    assert.equal(result.ok, false);
+    assert.match(result.message, /depends on unversioned @x\/core/);
   });
 
   test("fails closed without a Changesets config", (t) => {

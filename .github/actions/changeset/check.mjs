@@ -17,6 +17,13 @@
 // Dependabot PRs, and the same-repository `changeset-release/<baseBranch>` PR
 // when it holds only generated release output. An empty changeset
 // (`changeset --empty`) states that the PR releases nothing.
+//
+// On the head layout it also checks what most often breaks `changeset version`
+// after merge: every pending changeset and fixed/linked entry must name a
+// versioned package, and no versioned package may depend at runtime on an
+// unversioned one. It does not validate the rest of the Changesets config. It
+// sees the PR head, not the merge with current main, so two PRs that each pass
+// can still conflict once both merge.
 
 import { execFileSync } from "node:child_process";
 import { posix } from "node:path";
@@ -26,6 +33,7 @@ import { fileURLToPath } from "node:url";
 const BUMPS = new Set(["patch", "minor", "major"]);
 const LOCKFILES = new Set(["package-lock.json", "bun.lock", "bun.lockb", "pnpm-lock.yaml", "yarn.lock"]);
 const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"];
+const RUNTIME_FIELDS = ["dependencies", "optionalDependencies", "peerDependencies"];
 
 /**
  * Translate a micromatch-style glob (`**`, `*`, `?`, `{a,b}`) to a RegExp.
@@ -118,6 +126,7 @@ export function readConfig(raw) {
   return {
     baseBranch: config.baseBranch ?? "main",
     groupPatterns: groups.flat(),
+    hasIgnore: ignore.length > 0,
     changedFile: compilePatterns(changedFilePatterns),
     ignored: compilePatterns(ignore),
     versionPrivate,
@@ -256,6 +265,18 @@ export function evaluate({ config, packages, changes, changesets, pr, head, pend
       else if (!candidates.includes(true)) errors.push(`${changeset.path}: ${name} is not versioned by Changesets`);
     }
   }
+  // Changesets refuses a versioned package with a runtime dependency on a skipped
+  // one (alsoSkipDependentsOfSkipped); bundle unversioned packages as devDependencies.
+  if (layout.config.hasIgnore || !layout.config.versionPrivate) {
+    for (const pkg of layout.packages.filter((candidate) => isVersioned(layout.config, candidate))) {
+      for (const dep of pkg.runtimeDependencies ?? []) {
+        const target = layout.packages.find((candidate) => candidate.name === dep);
+        if (target && !isVersioned(layout.config, target)) {
+          errors.push(`${pkg.dir}/package.json: ${pkg.name} depends on unversioned ${dep}; make it a devDependency`);
+        }
+      }
+    }
+  }
   for (const entry of layout.config.groupPatterns ?? []) {
     let pattern;
     try {
@@ -278,7 +299,7 @@ export function evaluate({ config, packages, changes, changesets, pr, head, pend
     }
   }
   if (errors.length > 0) {
-    return { ok: false, message: ["Invalid changeset:", ...errors.map((e) => `  ${e}`)].join("\n") };
+    return { ok: false, message: ["Changesets cannot version this layout:", ...errors.map((e) => `  ${e}`)].join("\n") };
   }
 
   if (required.size === 0) {
@@ -355,6 +376,9 @@ export function readPackages(tree) {
       private: manifest.private === true,
       hasVersion: typeof manifest.version === "string",
       dependencies: [...deps].filter((dep) => names.has(dep) && dep !== manifest.name),
+      runtimeDependencies: RUNTIME_FIELDS.flatMap((field) => Object.keys(manifest[field] ?? {})).filter(
+        (dep) => names.has(dep) && dep !== manifest.name
+      ),
     };
   });
 }
