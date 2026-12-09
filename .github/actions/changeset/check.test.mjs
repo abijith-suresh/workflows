@@ -83,6 +83,8 @@ test("isChangesetFile follows Changesets discovery", () => {
   assert.equal(isChangesetFile(".changeset/.hidden.md"), false);
   assert.equal(isChangesetFile(".changeset/nested/x.md"), false);
   assert.equal(isChangesetFile(".changeset/config.json"), false);
+  assert.equal(isChangesetFile(".changeset/pre/typo.md"), true);
+  assert.equal(isChangesetFile(".changeset/AGENTS.md"), false);
 });
 
 describe("readConfig", () => {
@@ -345,6 +347,13 @@ describe("run against a git repository", () => {
     const result = run(env(base, head), root);
     assert.equal(result.ok, false);
     assert.match(result.message, /depends on unversioned @x\/core/);
+  });
+
+  test("checks changesets under .changeset/pre", (t) => {
+    const { root, base } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const head = commit(root, { ".changeset/pre/typo.md": '---\n"does-not-exist": minor\n---\n\nhi\n' });
+    assert.equal(run(env(base, head), root).ok, false);
   });
 
   test("fails closed without a Changesets config", (t) => {

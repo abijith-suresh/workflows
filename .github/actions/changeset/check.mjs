@@ -168,9 +168,12 @@ export function parseChangeset(content) {
 const isVersioned = (config, pkg) =>
   pkg.hasVersion && (config.versionPrivate || !pkg.private) && !config.ignored(pkg.name);
 
-/** True for a file Changesets reads as a changeset: `.changeset/<name>.md`, not README. */
+/** True for a file Changesets reads as a changeset: `.changeset/` or `.changeset/pre/`, `<name>.md`. */
 export function isChangesetFile(path) {
-  return /^\.changeset\/[^/.][^/]*\.md$/.test(path) && !/^\.changeset\/readme\.md$/i.test(path);
+  return (
+    /^\.changeset\/(?:pre\/)?[^/.][^/]*\.md$/.test(path) &&
+    !/^\.changeset\/(?:pre\/)?(?:readme|agents|claude|gemini)\.md$/i.test(path)
+  );
 }
 
 /**
@@ -441,7 +444,7 @@ export function run(env = process.env, root = process.cwd()) {
       return { path, error: error.message };
     }
   };
-  const pending = git(root, ["ls-tree", "-z", "--name-only", env.HEAD_SHA, "--", ".changeset/"])
+  const pending = git(root, ["ls-tree", "-z", "--name-only", env.HEAD_SHA, "--", ".changeset/", ".changeset/pre/"])
     .split("\0")
     .filter(isChangesetFile)
     .map(readChangeset);
