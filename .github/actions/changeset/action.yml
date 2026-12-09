@@ -1,0 +1,47 @@
+name: Changeset
+description: Fail a pull request that changes a versioned package without a changeset.
+
+# Use as the only step of the caller's changeset job, listed in the gate's needs:
+#
+#   changeset:
+#     name: changeset
+#     runs-on: ubuntu-24.04
+#     timeout-minutes: 5
+#     permissions:
+#       contents: read
+#     steps:
+#       - uses: abijith-suresh/workflows/.github/actions/changeset@FULL_COMMIT_SHA # vX.Y.Z
+#
+# Run the job on every event: outside pull requests it passes, so the gate
+# never sees it skipped. The action checks out the pull request head itself.
+# Rules come from the caller: .changeset/config.json (ignore, privatePackages,
+# changedFilePatterns relative to each package) and the root package.json
+# workspaces, as dir or dir/* entries. check.mjs states the exemptions.
+
+runs:
+  using: composite
+  steps:
+    - name: Check out the pull request history
+      if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        ref: ${{ github.event.pull_request.head.sha }}
+        fetch-depth: 0
+        persist-credentials: false
+
+    - name: Set up Node.js
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '24.20.0'
+
+    - name: Require a changeset for changed versioned packages
+      shell: bash
+      env:
+        EVENT_NAME: ${{ github.event_name }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        HEAD_REF: ${{ github.event.pull_request.head.ref }}
+        HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
+        PR_AUTHOR: ${{ github.event.pull_request.user.login }}
+      run: node "$GITHUB_ACTION_PATH/check.mjs"

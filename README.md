@@ -45,7 +45,9 @@ Require exactly two checks in branch protection: `gate` and
 `pr-title / Validate title`. `gate` runs the
 [gate action](.github/actions/gate/action.yml), which fails unless every job
 in its `needs` succeeded. Repository-local jobs (a qpdf smoke, for example) go
-in `ci.yml` and in the gate's `needs`. Keep no inline copies of the shared jobs.
+in `ci.yml` and in the gate's `needs`. Changesets workspaces also add a
+`changeset` job running the [changeset action](.github/actions/changeset/action.yml)
+to `ci.yml` and the gate's `needs`, and uninstall the Changesets bot. Keep no inline copies of the shared jobs.
 The shared workflow is the only implementation.
 
 ## Continuous integration
@@ -87,7 +89,11 @@ project-specific Biome rule overrides beside the shared base.
 Single-package repositories release with release-please and tag `vX.Y.Z`, the
 release-please default. The shared [release-please.yml](.github/workflows/release-please.yml)
 rejects configurations that turn the prefix off. Workspaces that publish
-several packages with Changesets keep its `<package>@<version>` tags. This
+several packages with Changesets keep its `<package>@<version>` tags, and
+declare in `.changeset/config.json` which packages are versioned
+(`privatePackages`, `ignore`) and which of their files count as a change
+(`changedFilePatterns`). The changeset action reads those settings, so a
+private site or docs package never needs a changeset. This
 repository follows the same standard; releases 0.5.0 through 0.8.1 carry both
 the unprefixed tag they were cut with and a matching `v` tag.
 

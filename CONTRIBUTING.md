@@ -12,7 +12,8 @@
    or tradeoffs the code cannot explain. Markdown covers purpose and process,
    without parallel catalogs or copies of workflow rules. Called workflows
    check out the caller, so helper scripts in this repository are unavailable
-   to their jobs.
+   to their jobs; a composite action can keep a script beside its
+   `action.yml`, with tests that policy CI runs.
 3. Review workflows and dependency updates as executable code. Pin third-party
    actions to full SHAs with version comments and verify them against official
    upstream release tags. Grant permissions per job, pass only named secrets,
