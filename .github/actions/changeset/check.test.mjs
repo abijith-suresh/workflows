@@ -21,11 +21,18 @@ describe("globToRegExp", () => {
     ["**", ".npmrc", false],
     ["src/**", "src/.hidden/x.ts", false],
     ["@scope/*", "@scope/site", true],
+    ["./src/**", "src/a.ts", true],
   ];
   for (const [glob, path, expected] of cases) {
     test(`${glob} ${expected ? "matches" : "does not match"} ${path}`, () => {
       assert.equal(globToRegExp(glob).test(path), expected);
     });
+  }
+});
+
+test("globToRegExp rejects syntax it does not support", () => {
+  for (const glob of ["src/**/*.[jt]s", "*.+(ts|js)", "src/@(a|b).ts", "a\\b", "{a,b"]) {
+    assert.throws(() => globToRegExp(glob), undefined, glob);
   }
 });
 
@@ -40,6 +47,14 @@ describe("parseChangeset", () => {
   });
   test("reads an empty changeset", () => {
     assert.deepEqual(parseChangeset("---\n---\n"), []);
+  });
+  test("reads quoted bumps", () => {
+    assert.deepEqual(parseChangeset('---\n"a": "patch"\n---\n'), [{ name: "a", type: "patch" }]);
+  });
+  test("rejects what @changesets/parse rejects", () => {
+    assert.throws(() => parseChangeset('---\n"a": patch\n"a": minor\n---\n'), /twice/);
+    assert.throws(() => parseChangeset("---\n@x/cli: patch\n---\n"));
+    assert.throws(() => parseChangeset('---\n"a":patch\n---\n'));
   });
   test("rejects missing front matter and unknown bumps", () => {
     assert.throws(() => parseChangeset("no front matter"));
@@ -57,17 +72,21 @@ test("isChangesetFile follows Changesets discovery", () => {
 });
 
 describe("readConfig", () => {
-  test("privatePackages false turns off private versioning", () => {
+  test("private packages are versioned only with privatePackages.version true", () => {
     assert.equal(readConfig({ privatePackages: false }).versionPrivate, false);
     assert.equal(readConfig({ privatePackages: { version: false } }).versionPrivate, false);
-    assert.equal(readConfig({}).versionPrivate, true);
+    assert.equal(readConfig({}).versionPrivate, false);
+    assert.equal(readConfig({ privatePackages: { version: true } }).versionPrivate, true);
   });
-  test("negated changedFilePatterns exclude files", () => {
+  test("changedFilePatterns match in order, like Changesets 4", () => {
     const { changedFile } = readConfig({ changedFilePatterns: ["**", "!test/**", "!**/*.md"] });
     assert.equal(changedFile("src/a.ts"), true);
     assert.equal(changedFile("test/a.ts"), false);
     assert.equal(changedFile("README.md"), false);
-    assert.equal(readConfig({ changedFilePatterns: ["!docs/**"] }).changedFile("src/a.ts"), true);
+    const reinclude = readConfig({ changedFilePatterns: ["**", "!**/*.md", "README.md"] }).changedFile;
+    assert.equal(reinclude("README.md"), true);
+    assert.equal(readConfig({ changedFilePatterns: ["!test/**", "**"] }).changedFile("test/a.ts"), true);
+    assert.equal(readConfig({ changedFilePatterns: ["!docs/**"] }).changedFile("src/a.ts"), false);
   });
   test("rejects malformed fields", () => {
     assert.throws(() => readConfig({ changedFilePatterns: "src/**" }));
@@ -77,10 +96,10 @@ describe("readConfig", () => {
 
 // A CLI that bundles a private core package, plus a private marketing site.
 const packages = [
-  { name: "@x/cli", dir: "apps/cli", private: false, dependencies: ["@x/core"] },
-  { name: "@x/core", dir: "packages/core", private: true, dependencies: ["@x/util"] },
-  { name: "@x/util", dir: "packages/util", private: true, dependencies: [] },
-  { name: "@x/site", dir: "apps/site", private: true, dependencies: ["@x/core"] },
+  { name: "@x/cli", dir: "apps/cli", private: false, hasVersion: true, dependencies: ["@x/core"] },
+  { name: "@x/core", dir: "packages/core", private: true, hasVersion: true, dependencies: ["@x/util"] },
+  { name: "@x/util", dir: "packages/util", private: true, hasVersion: true, dependencies: [] },
+  { name: "@x/site", dir: "apps/site", private: true, hasVersion: true, dependencies: ["@x/core"] },
 ];
 const pr = { author: "someone", headRef: "feature", headRepo: "o/r", baseRepo: "o/r" };
 const config = readConfig({ privatePackages: false, changedFilePatterns: ["**", "!test/**", "!**/*.md"] });
@@ -141,8 +160,8 @@ describe("evaluate", () => {
   });
   test("every changed versioned package must be named", () => {
     const both = [
-      { name: "@x/a", dir: "packages/a", private: false, dependencies: [] },
-      { name: "@x/b", dir: "packages/b", private: false, dependencies: ["@x/a"] },
+      { name: "@x/a", dir: "packages/a", private: false, hasVersion: true, dependencies: [] },
+      { name: "@x/b", dir: "packages/b", private: false, hasVersion: true, dependencies: ["@x/a"] },
     ];
     const changes = modified("packages/a/x.ts", "packages/b/x.ts");
     const onlyA = [{ path: ".changeset/a.md", releases: [{ name: "@x/a", type: "minor" }] }];
@@ -150,14 +169,20 @@ describe("evaluate", () => {
     assert.equal(result.ok, false);
     assert.match(result.message, /@x\/b:/);
   });
+  test("packages without a version need nothing", () => {
+    const unversioned = [{ name: "@x/m", dir: "apps/m", private: false, hasVersion: false, dependencies: [] }];
+    const result = evaluate({ config: readConfig({}), packages: unversioned, changes: modified("apps/m/a.ts"), changesets: [], pr });
+    assert.equal(result.ok, true);
+  });
   test("ignored packages need nothing", () => {
     const ignoring = readConfig({ privatePackages: false, ignore: ["@x/*"] });
     const result = evaluate({ config: ignoring, packages, changes: modified("apps/cli/src/a.ts"), changesets: [], pr });
     assert.equal(result.ok, true);
   });
   test("a single-package repository is its own package", () => {
-    const root = [{ name: "skills", dir: ".", private: true, dependencies: [] }];
-    const result = evaluate({ config: readConfig({}), packages: root, changes: modified("skills/x/SKILL.md"), changesets: [], pr });
+    const root = [{ name: "skills", dir: ".", private: true, hasVersion: true, dependencies: [] }];
+    const versionPrivate = readConfig({ privatePackages: { version: true } });
+    const result = evaluate({ config: versionPrivate, packages: root, changes: modified("skills/x/SKILL.md"), changesets: [], pr });
     assert.equal(result.ok, false);
   });
 });
@@ -178,10 +203,10 @@ describe("run against a git repository", () => {
     write(root, {
       "package.json": { name: "root", private: true, workspaces: ["apps/*", "packages/*"] },
       ".changeset/config.json": { privatePackages: false, changedFilePatterns: ["**", "!test/**"] },
-      "apps/cli/package.json": { name: "@x/cli", dependencies: { "@x/core": "*" } },
+      "apps/cli/package.json": { name: "@x/cli", version: "1.0.0", dependencies: { "@x/core": "*" } },
       "apps/cli/src/index.ts": "1",
-      "apps/site/package.json": { name: "@x/site", private: true },
-      "packages/core/package.json": { name: "@x/core", private: true },
+      "apps/site/package.json": { name: "@x/site", version: "0.0.0", private: true },
+      "packages/core/package.json": { name: "@x/core", version: "0.0.0", private: true },
       "packages/core/src/a.ts": "1",
     });
     git(root, "add", "-A");
@@ -221,10 +246,23 @@ describe("run against a git repository", () => {
     assert.equal(run(env(base, fixed), root).ok, true);
   });
 
+  test("a pull request cannot loosen its own rules", (t) => {
+    const { root, base } = setup();
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const head = commit(root, {
+      ".changeset/config.json": { privatePackages: false, changedFilePatterns: ["nothing"] },
+      "apps/cli/src/index.ts": "2",
+    });
+    assert.equal(run(env(base, head), root).ok, false);
+  });
+
   test("fails closed without a Changesets config", (t) => {
     const { root, base } = setup();
     t.after(() => rmSync(root, { recursive: true, force: true }));
     rmSync(join(root, ".changeset"), { recursive: true });
-    assert.throws(() => run(env(base, base), root), /Missing .changeset\/config.json/);
+    git(root, "add", "-A");
+    git(root, "commit", "-q", "-m", "drop config");
+    const head = git(root, "rev-parse", "HEAD");
+    assert.throws(() => run(env(head, head), root), /Missing .changeset\/config.json/);
   });
 });

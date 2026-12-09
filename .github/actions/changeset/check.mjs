@@ -1,10 +1,12 @@
 // Fails a pull request that changes a versioned package without a changeset.
 //
-// Every rule comes from the caller's own files: `.changeset/config.json` says
-// which packages are versioned (`ignore`, `privatePackages`) and which files
-// count as a change (`changedFilePatterns`, relative to each package), and the
-// root package.json `workspaces` lists the packages. No dependencies: the
-// action runs this file with plain Node.
+// Every rule comes from the caller's files on the pull request's base commit,
+// read the way Changesets 4 reads them: `.changeset/config.json` says which
+// packages are versioned (`ignore`, `privatePackages`; packages without a
+// version are skipped) and which files count as a change (`changedFilePatterns`,
+// relative to each package, matched in order), and the root package.json
+// `workspaces` lists the packages. No dependencies: the action runs this file
+// with plain Node.
 //
 // A change to an unversioned workspace package counts against every versioned
 // package that depends on it, directly or through other unversioned packages,
@@ -17,8 +19,7 @@
 // (`changeset --empty`) states that the PR releases nothing.
 
 import { execFileSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join, posix } from "node:path";
+import { posix } from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
@@ -30,7 +31,11 @@ const DEPENDENCY_FIELDS = ["dependencies", "devDependencies", "optionalDependenc
  * Translate a micromatch-style glob (`**`, `*`, `?`, `{a,b}`) to a RegExp.
  * Like micromatch, wildcards do not match a path segment that starts with a dot.
  */
-export function globToRegExp(glob) {
+export function globToRegExp(pattern) {
+  const glob = pattern.replace(/^\.\//, "");
+  if (/[[\]()\\!]/.test(glob)) {
+    throw new Error(`Unsupported glob ${JSON.stringify(pattern)}: use **, *, ?, {a,b} and a leading !`);
+  }
   const segment = "(?!\\.)[^/]*";
   let source = "";
   let braces = 0;
@@ -65,14 +70,22 @@ export function globToRegExp(glob) {
   return new RegExp(`^${source}$`);
 }
 
-const matchesAny = (path, patterns) => patterns.some((pattern) => pattern.test(path));
-
-/** Compile a micromatch-style pattern list: `!` entries exclude, and only exclusions means all else. */
+/**
+ * Compile a pattern list the way Changesets 4 matches it: in order, a positive
+ * pattern marks a path as matched and a later `!` pattern can unmark it.
+ */
 export function compilePatterns(patterns) {
-  const include = patterns.filter((p) => !p.startsWith("!")).map(globToRegExp);
-  const exclude = patterns.filter((p) => p.startsWith("!")).map((p) => globToRegExp(p.slice(1)));
-  return (path) =>
-    (include.length === 0 || matchesAny(path, include)) && !matchesAny(path, exclude);
+  const compiled = patterns.map((p) =>
+    p.startsWith("!") ? { negated: true, re: globToRegExp(p.slice(1)) } : { negated: false, re: globToRegExp(p) }
+  );
+  return (path) => {
+    let passed = false;
+    for (const { negated, re } of compiled) {
+      if (!passed && !negated && re.test(path)) passed = true;
+      else if (passed && negated && re.test(path)) passed = false;
+    }
+    return passed;
+  };
 }
 
 /** Normalize the Changesets config fields this check reads, failing on bad types. */
@@ -86,13 +99,12 @@ export function readConfig(raw) {
   if (!Array.isArray(ignore) || ignore.some((p) => typeof p !== "string")) {
     throw new Error(".changeset/config.json ignore must be an array of strings");
   }
-  // Changesets defaults privatePackages to { version: true, tag: false }; false turns both off.
-  const privatePackages = config.privatePackages ?? {};
-  const versionPrivate = privatePackages === false ? false : privatePackages.version ?? true;
+  // Changesets 4 versions private packages only when privatePackages.version is true.
+  const versionPrivate = config.privatePackages?.version === true;
   return {
     baseBranch: config.baseBranch ?? "main",
     changedFile: compilePatterns(changedFilePatterns),
-    ignore: ignore.map(globToRegExp),
+    ignored: compilePatterns(ignore),
     versionPrivate,
   };
 }
@@ -110,10 +122,14 @@ export function parseChangeset(content) {
   for (const line of lines.slice(1, close)) {
     const text = line.trim();
     if (text === "" || text.startsWith("#")) continue;
-    const match = /^(?:"([^"]+)"|'([^']+)'|([^\s:'"#][^:]*?))\s*:\s*([a-z]+)\s*(?:#.*)?$/.exec(text);
+    const match =
+      /^(?:"([^"\\]+)"|'([^']+)'|([^\s:'"#@`!&*|>%{}[\],?-][^:#]*?))\s*:\s+(?:"([a-z]+)"|'([a-z]+)'|([a-z]+))\s*(?:#.*)?$/.exec(
+        text
+      );
     if (!match) throw new Error(`cannot read front matter line ${JSON.stringify(line)}`);
     const name = match[1] ?? match[2] ?? match[3];
-    const type = match[4];
+    const type = match[4] ?? match[5] ?? match[6];
+    if (releases.some((release) => release.name === name)) throw new Error(`${name} is listed twice`);
     if (!BUMPS.has(type) && type !== "none") throw new Error(`${name} has unknown bump ${type}`);
     releases.push({ name, type });
   }
@@ -158,8 +174,9 @@ export function evaluate({ config, packages, changes, changesets, pr }) {
     }
   }
 
+  // Mirrors Changesets' shouldSkipPackage.
   const versioned = (pkg) =>
-    (config.versionPrivate || !pkg.private) && !matchesAny(pkg.name, config.ignore);
+    pkg.hasVersion && (config.versionPrivate || !pkg.private) && !config.ignored(pkg.name);
 
   const changed = new Map();
   for (const { path } of changes) {
@@ -239,11 +256,18 @@ export function evaluate({ config, packages, changes, changesets, pr }) {
   return { ok: false, message: lines.join("\n") };
 }
 
-const readJson = (root, path) => JSON.parse(readFileSync(join(root, path), "utf8"));
-
-/** Find the workspace packages from the root package.json `workspaces` field. */
-export function readPackages(root) {
-  const rootManifest = readJson(root, "package.json");
+/**
+ * Find the workspace packages from the root package.json `workspaces` field.
+ * `tree` reads one commit: readFile(path) returns text or undefined, and
+ * listDirs(dir) returns the names of its subdirectories.
+ */
+export function readPackages(tree) {
+  const readJson = (path) => {
+    const text = tree.readFile(path);
+    return text === undefined ? undefined : JSON.parse(text);
+  };
+  const rootManifest = readJson("package.json");
+  if (!rootManifest) throw new Error("Missing root package.json");
   const workspaces = Array.isArray(rootManifest.workspaces)
     ? rootManifest.workspaces
     : rootManifest.workspaces?.packages;
@@ -257,18 +281,15 @@ export function readPackages(root) {
         dirs.push(clean);
       } else if (/^[^*?{}!]+\/\*$/.test(clean)) {
         const parent = clean.slice(0, -2);
-        if (!existsSync(join(root, parent))) continue;
-        for (const entry of readdirSync(join(root, parent), { withFileTypes: true })) {
-          if (entry.isDirectory()) dirs.push(posix.join(parent, entry.name));
-        }
+        for (const name of tree.listDirs(parent)) dirs.push(posix.join(parent, name));
       } else {
         throw new Error(`Unsupported workspaces pattern ${JSON.stringify(pattern)}: use dir or dir/*`);
       }
     }
   }
   const manifests = dirs
-    .filter((dir) => existsSync(join(root, dir, "package.json")))
-    .map((dir) => ({ dir, manifest: readJson(root, posix.join(dir, "package.json")) }));
+    .map((dir) => ({ dir, manifest: readJson(dir === "." ? "package.json" : `${dir}/package.json`) }))
+    .filter(({ manifest }) => manifest !== undefined);
   const names = new Set(manifests.map(({ manifest }) => manifest.name));
   return manifests.map(({ dir, manifest }) => {
     if (typeof manifest.name !== "string") throw new Error(`${dir}/package.json has no name`);
@@ -277,6 +298,7 @@ export function readPackages(root) {
       name: manifest.name,
       dir,
       private: manifest.private === true,
+      hasVersion: typeof manifest.version === "string",
       dependencies: [...deps].filter((dep) => names.has(dep) && dep !== manifest.name),
     };
   });
@@ -286,6 +308,22 @@ function git(root, args) {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 }
 
+/** Read files from one commit without checking it out. */
+function commitTree(root, sha) {
+  return {
+    readFile: (path) => {
+      const listed = git(root, ["ls-tree", "--name-only", sha, "--", path]).trim();
+      return listed === path ? git(root, ["show", `${sha}:${path}`]) : undefined;
+    },
+    listDirs: (dir) => {
+      if (git(root, ["ls-tree", "--name-only", sha, "--", dir]).trim() !== dir) return [];
+      return git(root, ["ls-tree", "-z", "-d", "--name-only", `${sha}:${dir}`])
+        .split("\0")
+        .filter(Boolean);
+    },
+  };
+}
+
 export function run(env = process.env, root = process.cwd()) {
   if (env.EVENT_NAME !== "pull_request" && env.EVENT_NAME !== "pull_request_target") {
     return { ok: true, message: `Not a pull request (${env.EVENT_NAME || "no event"}): nothing to check.` };
@@ -293,11 +331,13 @@ export function run(env = process.env, root = process.cwd()) {
   for (const key of ["BASE_SHA", "HEAD_SHA"]) {
     if (!env[key]) throw new Error(`${key} is not set`);
   }
-  if (!existsSync(join(root, ".changeset/config.json"))) {
-    throw new Error("Missing .changeset/config.json");
-  }
-  const config = readConfig(readJson(root, ".changeset/config.json"));
-  const packages = readPackages(root);
+  // Rules come from the base commit, so a pull request cannot loosen its own check.
+  const base = git(root, ["merge-base", env.BASE_SHA, env.HEAD_SHA]).trim();
+  const tree = commitTree(root, base);
+  const configText = tree.readFile(".changeset/config.json");
+  if (configText === undefined) throw new Error("Missing .changeset/config.json on the base branch");
+  const config = readConfig(JSON.parse(configText));
+  const packages = readPackages(tree);
   const fields = git(root, ["diff", "--name-status", "--no-renames", "-z", `${env.BASE_SHA}...${env.HEAD_SHA}`, "--"])
     .split("\0")
     .slice(0, -1);

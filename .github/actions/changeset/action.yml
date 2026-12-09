@@ -14,9 +14,10 @@ description: Fail a pull request that changes a versioned package without a chan
 #
 # Run the job on every event: outside pull requests it passes, so the gate
 # never sees it skipped. The action checks out the pull request head itself.
-# Rules come from the caller: .changeset/config.json (ignore, privatePackages,
-# changedFilePatterns relative to each package) and the root package.json
-# workspaces, as dir or dir/* entries. check.mjs states the exemptions.
+# Rules come from the caller's base branch: .changeset/config.json (ignore,
+# privatePackages, changedFilePatterns relative to each package) and the root
+# package.json workspaces, as dir or dir/* entries. check.mjs states the
+# exemptions.
 
 runs:
   using: composite
@@ -33,6 +34,7 @@ runs:
       uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: '24.20.0'
+        package-manager-cache: false
 
     - name: Require a changeset for changed versioned packages
       shell: bash
