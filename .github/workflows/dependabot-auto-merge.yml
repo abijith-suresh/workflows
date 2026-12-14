@@ -60,7 +60,9 @@ jobs:
 
       - name: Enable auto-merge for eligible update
         if: >-
+          steps.metadata.outputs.package-ecosystem != '' &&
           steps.metadata.outputs.package-ecosystem != 'github-actions' &&
+          steps.metadata.outputs.package-ecosystem != 'github_actions' &&
           (
             steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
             steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
