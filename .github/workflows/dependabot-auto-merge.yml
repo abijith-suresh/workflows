@@ -58,24 +58,74 @@ jobs:
           compat-lookup: ${{ inputs.major-update-policy == 'compatible-majors' }}
           github-token: ${{ github.token }}
 
+      - name: Decide eligibility
+        id: eligibility
+        # Fails closed: missing metadata or any GitHub Actions update, under
+        # either the github-actions or github_actions spelling and including
+        # grouped updates, leaves the pull request for manual review.
+        shell: bash
+        env:
+          MAJOR_UPDATE_POLICY: ${{ inputs.major-update-policy }}
+          PACKAGE_ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          DEPENDENCY_TYPE: ${{ steps.metadata.outputs.dependency-type }}
+          COMPATIBILITY_SCORE: ${{ steps.metadata.outputs.compatibility-score }}
+          UPDATED_DEPENDENCIES_JSON: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          set -euo pipefail
+
+          skip() {
+            echo "Auto-merge not enabled: $1"
+            echo "eligible=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
+          normalize() {
+            printf '%s' "$1" | tr '[:upper:]_' '[:lower:]-'
+          }
+
+          [ -n "$PACKAGE_ECOSYSTEM" ] || skip "missing package-ecosystem metadata"
+          [ -n "$UPDATE_TYPE" ] || skip "missing update-type metadata"
+          [ -n "$UPDATED_DEPENDENCIES_JSON" ] || skip "missing updated-dependencies metadata"
+
+          if [ "$(normalize "$PACKAGE_ECOSYSTEM")" = "github-actions" ]; then
+            skip "GitHub Actions updates need manual review ($PACKAGE_ECOSYSTEM)"
+          fi
+
+          if ! ecosystems="$(jq -er 'if type == "array" and length > 0 then .[] | .packageEcosystem // "" else error("empty") end' <<< "$UPDATED_DEPENDENCIES_JSON")"; then
+            skip "unreadable updated-dependencies metadata"
+          fi
+          while IFS= read -r ecosystem; do
+            [ -n "$ecosystem" ] || skip "updated dependency without package ecosystem"
+            if [ "$(normalize "$ecosystem")" = "github-actions" ]; then
+              skip "grouped update includes GitHub Actions ($ecosystem)"
+            fi
+          done <<< "$ecosystems"
+
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch|version-update:semver-minor) ;;
+            version-update:semver-major)
+              [ "$MAJOR_UPDATE_POLICY" = "compatible-majors" ] ||
+                skip "major updates need manual review under $MAJOR_UPDATE_POLICY"
+              case "$DEPENDENCY_TYPE" in
+                direct:development) ;;
+                direct:production)
+                  score="${COMPATIBILITY_SCORE:-0}"
+                  [[ "$score" =~ ^[0-9]+$ ]] || score=0
+                  [ "$score" -ge 90 ] ||
+                    skip "production major update compatibility score $score is below 90"
+                  ;;
+                *) skip "major update of ${DEPENDENCY_TYPE:-unknown} dependency" ;;
+              esac
+              ;;
+            *) skip "unsupported update type $UPDATE_TYPE" ;;
+          esac
+
+          echo "Eligible: $PACKAGE_ECOSYSTEM $UPDATE_TYPE ${DEPENDENCY_TYPE:-}"
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+
       - name: Enable auto-merge for eligible update
-        if: >-
-          steps.metadata.outputs.package-ecosystem != 'github-actions' &&
-          (
-            steps.metadata.outputs.update-type == 'version-update:semver-patch' ||
-            steps.metadata.outputs.update-type == 'version-update:semver-minor' ||
-            (
-              inputs.major-update-policy == 'compatible-majors' &&
-              steps.metadata.outputs.update-type == 'version-update:semver-major' &&
-              (
-                steps.metadata.outputs.dependency-type == 'direct:development' ||
-                (
-                  steps.metadata.outputs.dependency-type == 'direct:production' &&
-                  steps.metadata.outputs.compatibility-score >= 90
-                )
-              )
-            )
-          )
+        if: steps.eligibility.outputs.eligible == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           PR_URL: ${{ github.event.pull_request.html_url }}
