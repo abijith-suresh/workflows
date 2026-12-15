@@ -57,6 +57,9 @@ jobs:
       - name: Test the changeset action
         run: node --test .github/actions/changeset/check.test.mjs
 
+      - name: Test the failure-issue action
+        run: node --test .github/actions/failure-issue/check.test.mjs
+
       - name: Validate template JSON
         shell: bash
         run: |

@@ -1,0 +1,65 @@
+name: Failure issue
+description: Track a failing publish job in one issue, and close it when the job succeeds again.
+
+# Use as the only step of the caller's final job, after its publish jobs:
+#
+#   failure-issue:
+#     name: failure-issue
+#     if: ${{ !cancelled() }}
+#     needs: [dev]
+#     runs-on: ubuntu-24.04
+#     timeout-minutes: 5
+#     permissions:
+#       actions: read
+#       issues: write
+#     steps:
+#       - uses: abijith-suresh/workflows/.github/actions/failure-issue@FULL_COMMIT_SHA # vX.Y.Z
+#         with:
+#           needs: ${{ toJSON(needs) }}
+#           built: ${{ needs.dev.outputs.built }}
+#
+# It is the only job with issues: write; actions: read lets check.mjs list
+# the run's jobs for the failed step names. No checkout or secret is needed:
+# the step passes github.token as GH_TOKEN and uses the runner's gh and Node.
+# A failed needed job opens the issue or comments on the open one; a fully
+# successful run comments and closes it. Skipped or cancelled needed jobs,
+# and a successful run with built: false, change nothing. Pass built from a
+# publish job output that is true only when a dev version was resolved and
+# publishing is on, and omit it when every successful run builds. The
+# assignee defaults to the repository owner, and is never mentioned in the
+# issue text.
+inputs:
+  needs:
+    description: The calling job's needs context, passed as toJSON(needs)
+    required: true
+  title:
+    description: Title of the tracking issue
+    required: false
+    default: Dev build is failing on main
+  label:
+    description: Label identifying the tracking issue; created if it is missing
+    required: false
+    default: dev-build-failed
+  assignee:
+    description: Assignee for a newly opened issue; defaults to the repository owner
+    required: false
+  built:
+    description: >-
+      False for a successful run that built nothing, so it does not count as
+      a recovery
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Open, update, or close the failure issue
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NEEDS_JSON: ${{ inputs.needs }}
+        ISSUE_TITLE: ${{ inputs.title }}
+        ISSUE_LABEL: ${{ inputs.label }}
+        ISSUE_ASSIGNEE: ${{ inputs.assignee }}
+        BUILT: ${{ inputs.built }}
+      run: node "$GITHUB_ACTION_PATH/check.mjs"
