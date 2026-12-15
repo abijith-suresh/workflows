@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
 
-import { decide, findOpenIssue, parseNeeds, run } from "./check.mjs";
+import { decide, failedJobsFromRun, findOpenIssue, parseNeeds, run } from "./check.mjs";
 
 const asNeeds = (results) =>
   Object.fromEntries(Object.entries(results).map(([id, result]) => [id, { result, outputs: {} }]));
@@ -35,6 +35,7 @@ describe("decide", () => {
   test("every success is a recovery unless built is false", () => {
     assert.equal(decide({ entries: entries("success"), built: "true" }).action, "recovery");
     assert.equal(decide({ entries: entries("success"), built: undefined }).action, "recovery");
+    assert.equal(decide({ entries: entries("success"), built: "" }).action, "recovery");
     for (const built of [false, "false", "False", " false "]) {
       assert.equal(decide({ entries: entries("success"), built }).action, "none", String(built));
     }
@@ -56,18 +57,46 @@ test("findOpenIssue matches the exact title and takes the earliest issue", () =>
   assert.equal(findOpenIssue([], "Dev build is failing on main"), undefined);
 });
 
+describe("failedJobsFromRun", () => {
+  test("timed_out and startup_failure count as failed, for jobs and steps", () => {
+    const jobs = [
+      { name: "Slow", conclusion: "timed_out", steps: [{ name: "Build", conclusion: "timed_out" }] },
+      {
+        name: "Broken runner",
+        conclusion: "startup_failure",
+        steps: [{ name: "Set up job", conclusion: "startup_failure" }],
+      },
+      { name: "Fine", conclusion: "success", steps: [{ name: "Build", conclusion: "success" }] },
+      { name: "Skipped", conclusion: "skipped", steps: [] },
+    ];
+    assert.deepEqual(failedJobsFromRun(jobs), [
+      { name: "Slow", steps: ["Build"] },
+      { name: "Broken runner", steps: ["Set up job"] },
+    ]);
+    assert.deepEqual(failedJobsFromRun(undefined), []);
+  });
+});
+
 // A gh stand-in: records every call and answers the commands check.mjs runs.
-function stubGh({ issues = [], jobs = [], failJobsApi = false } = {}) {
+// jobPages is the --slurp array of jobs API pages; labels are the label names
+// that already exist; failCreateTimes makes the first issue creates throw.
+function stubGh({ issues = [], jobs = [], jobPages, labels = [], failJobsApi = false, failCreateTimes = 0 } = {}) {
   const calls = [];
+  let createAttempts = 0;
   const gh = (args) => {
     calls.push([...args]);
     if (args[0] === "issue" && args[1] === "list") return JSON.stringify(issues);
     if (args[0] === "api") {
       if (failJobsApi) throw new Error("jobs API unavailable");
-      return JSON.stringify({ total_count: jobs.length, jobs });
+      return JSON.stringify(jobPages ?? [{ jobs }]);
     }
-    if (args[0] === "label") return "";
-    if (args[0] === "issue" && args[1] === "create") return "https://github.com/o/r/issues/42\n";
+    if (args[0] === "label" && args[1] === "list") return JSON.stringify(labels.map((name) => ({ name })));
+    if (args[0] === "label" && args[1] === "create") return "";
+    if (args[0] === "issue" && args[1] === "create") {
+      createAttempts += 1;
+      if (createAttempts <= failCreateTimes) throw new Error("assignee is not assignable");
+      return "https://github.com/o/r/issues/42\n";
+    }
     if (args[0] === "issue" && args[1] === "comment") return "";
     if (args[0] === "issue" && args[1] === "close") return "";
     throw new Error(`unexpected gh call: ${args.join(" ")}`);
@@ -111,8 +140,11 @@ describe("run against a stubbed gh", () => {
 
     const label = callTo(calls, "label create");
     assert.ok(label);
-    assert.ok(label.includes("dev-build-failed"));
-    assert.ok(label.includes("--force"));
+    assert.ok(!label.includes("--force"));
+    assert.equal(label[label.indexOf("--") + 1], "dev-build-failed");
+
+    const api = callTo(calls, "api");
+    assert.ok(api.includes("--paginate") && api.includes("--slurp"));
 
     const create = callTo(calls, "issue create");
     assert.ok(create);
@@ -256,6 +288,77 @@ describe("run against a stubbed gh", () => {
     assert.ok(callTo(calls, "label create").includes("publish-failed"));
     assert.ok(callTo(calls, "issue list").includes("publish-failed"));
     assert.doesNotMatch(bodyOf(create), /@someone\b/);
+  });
+
+  test("an existing label is not recreated", () => {
+    const { calls, gh } = stubGh({ jobs: failedStepJobs, labels: ["dev-build-failed"] });
+    const result = run(envFor({ dev: "failure" }), gh);
+
+    assert.equal(result.action, "failure");
+    assert.ok(callTo(calls, "label list"));
+    assert.equal(callTo(calls, "label create"), undefined);
+    assert.ok(callTo(calls, "issue create"));
+  });
+
+  test("an explicit empty assignee means no assignee, and @owner means the owner", () => {
+    const none = stubGh({ jobs: failedStepJobs });
+    run(envFor({ dev: "failure" }, { ISSUE_ASSIGNEE: "" }), none.gh);
+    assert.ok(!callTo(none.calls, "issue create").includes("--assignee"));
+
+    const owner = stubGh({ jobs: failedStepJobs });
+    run(envFor({ dev: "failure" }, { ISSUE_ASSIGNEE: "@owner" }), owner.gh);
+    const create = callTo(owner.calls, "issue create");
+    assert.equal(create[create.indexOf("--assignee") + 1], "o");
+  });
+
+  test("an unassignable assignee retries the create without one, with a warning", () => {
+    const { calls, gh } = stubGh({ jobs: failedStepJobs, failCreateTimes: 1 });
+    const result = run(envFor({ dev: "failure" }), gh);
+
+    assert.equal(result.action, "failure");
+    assert.equal(result.issueUrl, "https://github.com/o/r/issues/42");
+    assert.equal(result.warnings.length, 1);
+    assert.match(result.warnings[0], /retrying without an assignee/);
+
+    const creates = calls.filter((args) => args.slice(0, 2).join(" ") === "issue create");
+    assert.equal(creates.length, 2);
+    assert.equal(creates[0][creates[0].indexOf("--assignee") + 1], "o");
+    assert.ok(!creates[1].includes("--assignee"));
+  });
+
+  test("a failing create with no assignee is not retried", () => {
+    const { calls, gh } = stubGh({ jobs: failedStepJobs, failCreateTimes: 10 });
+    assert.throws(() => run(envFor({ dev: "failure" }, { ISSUE_ASSIGNEE: "" }), gh), /not assignable/);
+    assert.equal(calls.filter((args) => args.slice(0, 2).join(" ") === "issue create").length, 1);
+  });
+
+  test("failed jobs on the second jobs API page are still listed", () => {
+    const { calls, gh } = stubGh({
+      jobPages: [
+        { jobs: [{ name: "Stable release", conclusion: "success", steps: [] }] },
+        {
+          jobs: [
+            {
+              name: "Dev build",
+              conclusion: "failure",
+              steps: [{ name: "Publish to npm", conclusion: "failure" }],
+            },
+          ],
+        },
+      ],
+    });
+    const result = run(envFor({ dev: "failure" }), gh);
+
+    assert.equal(result.action, "failure");
+    assert.match(bodyOf(callTo(calls, "issue create")), /Dev build: Publish to npm/);
+  });
+
+  test("success with an empty built counts as unset and recovers", () => {
+    const { calls, gh } = stubGh({ issues: [{ number: 7, title: "Dev build is failing on main" }] });
+    const result = run(envFor({ dev: "success" }, { BUILT: "" }), gh);
+
+    assert.equal(result.action, "recovery");
+    assert.ok(callTo(calls, "issue close"));
   });
 
   test("an open issue with a different title is not the tracking issue", () => {

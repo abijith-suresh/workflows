@@ -7,13 +7,17 @@
 // nothing, so it is not a recovery, and neither is a run with a skipped or
 // cancelled needed job and no failure. Failures are reported even when
 // `built` is false: the flag only distinguishes a no-op success from a
-// recovery, and a job can fail before anything was built.
+// recovery, and a job can fail before anything was built. An empty `built`
+// counts as unset; callers should pass an explicit true or false.
 //
 // The issue is identified by its label and exact title. The label is created
-// with a fixed color when the first issue is opened, and the assignee defaults
-// to the repository owner; the assignee is never mentioned in issue text.
-// Step names come from the Actions jobs API and are best-effort: if that call
-// fails, the issue still opens with the failed job ids from `needs`.
+// with a fixed color only when it is missing. The assignee defaults to the
+// repository owner (action.yml passes the "@owner" sentinel for that, and an
+// unset env var means the same); an explicit empty assignee means no
+// assignee. If gh rejects the assignee, creation is retried without one so
+// the alert still opens. The assignee is never mentioned in issue text.
+// Step names come from the paginated Actions jobs API and are best-effort:
+// if that call fails, the issue still opens with the failed job ids.
 //
 // Uses the runner's gh CLI with the built-in GITHUB_TOKEN (passed as GH_TOKEN
 // by action.yml). No checkout is needed because every gh call names the
@@ -87,15 +91,17 @@ export function decide({ entries, built }) {
 
 const singleLine = (value) => (typeof value === "string" ? value.replace(/\s*\n\s*/g, " ").trim() : "");
 
+const FAILED_CONCLUSIONS = new Set(["failure", "timed_out", "startup_failure"]);
+
 /** The failed jobs and steps from the run's jobs API, in API order. */
 export function failedJobsFromRun(runJobs) {
   if (!Array.isArray(runJobs)) return [];
   return runJobs
-    .filter((job) => job?.conclusion === "failure")
+    .filter((job) => FAILED_CONCLUSIONS.has(job?.conclusion))
     .map((job) => ({
       name: singleLine(job.name),
       steps: (Array.isArray(job.steps) ? job.steps : [])
-        .filter((step) => step?.conclusion === "failure")
+        .filter((step) => FAILED_CONCLUSIONS.has(step?.conclusion))
         .map((step) => singleLine(step.name))
         .filter(Boolean),
     }))
@@ -151,7 +157,14 @@ export function run(env = process.env, gh = defaultGh) {
   if (!runId) throw new Error("GITHUB_RUN_ID is not set");
   const title = env.ISSUE_TITLE?.trim() || DEFAULT_TITLE;
   const label = env.ISSUE_LABEL?.trim() || DEFAULT_LABEL;
-  const assignee = env.ISSUE_ASSIGNEE?.trim() || env.GITHUB_REPOSITORY_OWNER?.trim() || "";
+  // Unset or the action's "@owner" sentinel means the repository owner; an
+  // explicit empty assignee means no assignee.
+  const requestedAssignee = env.ISSUE_ASSIGNEE?.trim();
+  const assignee =
+    requestedAssignee === undefined || requestedAssignee === "@owner"
+      ? env.GITHUB_REPOSITORY_OWNER?.trim() || ""
+      : requestedAssignee;
+  const warnings = [];
   const serverUrl = (env.GITHUB_SERVER_URL?.trim() || "https://github.com").replace(/\/+$/, "");
   const runUrl = `${serverUrl}/${repo}/actions/runs/${runId}`;
 
@@ -180,12 +193,18 @@ export function run(env = process.env, gh = defaultGh) {
     }
     gh(["issue", "comment", "--repo", repo, String(open.number), "--body", recoveryBody({ commitSha, runUrl })]);
     gh(["issue", "close", "--repo", repo, String(open.number), "--reason", "completed"]);
-    return { action: "recovery", issueNumber: open.number, message: `Commented on and closed #${open.number}.` };
+    return {
+      action: "recovery",
+      issueNumber: open.number,
+      warnings,
+      message: `Commented on and closed #${open.number}.`,
+    };
   }
 
   let runJobs = [];
   try {
-    runJobs = JSON.parse(gh(["api", `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`]))?.jobs ?? [];
+    const pages = JSON.parse(gh(["api", "--paginate", "--slurp", `repos/${repo}/actions/runs/${runId}/jobs?per_page=100`]));
+    runJobs = Array.isArray(pages) ? pages.flatMap((page) => page.jobs ?? []) : (pages?.jobs ?? []);
   } catch {
     // Step names are best-effort; the issue still opens with the job ids.
     runJobs = [];
@@ -194,22 +213,34 @@ export function run(env = process.env, gh = defaultGh) {
 
   if (open) {
     gh(["issue", "comment", "--repo", repo, String(open.number), "--body", body]);
-    return { action: "failure", issueNumber: open.number, message: `Commented on #${open.number} with the failure.` };
+    return {
+      action: "failure",
+      issueNumber: open.number,
+      warnings,
+      message: `Commented on #${open.number} with the failure.`,
+    };
   }
 
-  gh([
-    "label",
-    "create",
-    "--repo",
-    repo,
-    label,
-    "--force",
-    "--color",
-    LABEL_COLOR,
-    "--description",
-    LABEL_DESCRIPTION,
-  ]);
-  const created = gh([
+  const labels = JSON.parse(
+    gh(["label", "list", "--repo", repo, "--json", "name", "--limit", "200"])
+  );
+  const labelExists =
+    Array.isArray(labels) && labels.some((entry) => entry?.name === label);
+  if (!labelExists) {
+    gh([
+      "label",
+      "create",
+      "--repo",
+      repo,
+      "--color",
+      LABEL_COLOR,
+      "--description",
+      LABEL_DESCRIPTION,
+      "--",
+      label,
+    ]);
+  }
+  const createArgs = (withAssignee) => [
     "issue",
     "create",
     "--repo",
@@ -218,13 +249,23 @@ export function run(env = process.env, gh = defaultGh) {
     title,
     "--label",
     label,
-    ...(assignee ? ["--assignee", assignee] : []),
+    ...(withAssignee ? ["--assignee", assignee] : []),
     "--body",
     body,
-  ]).trim();
+  ];
+  let created;
+  try {
+    created = gh(createArgs(assignee !== "")).trim();
+  } catch (error) {
+    if (!assignee) throw error;
+    const reason = (error.stderr?.toString() || error.message).trim().split("\n")[0];
+    warnings.push(`Creating the issue with assignee ${assignee} failed (${reason}); retrying without an assignee.`);
+    created = gh(createArgs(false)).trim();
+  }
   return {
     action: "failure",
     issueUrl: created || undefined,
+    warnings,
     message: created ? `Opened the tracking issue: ${created}` : "Opened the tracking issue.",
   };
 }
@@ -232,6 +273,9 @@ export function run(env = process.env, gh = defaultGh) {
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const result = run();
+    for (const warning of result.warnings ?? []) {
+      process.stdout.write(`::warning::${warning}\n`);
+    }
     process.stdout.write(`${result.message}\n`);
   } catch (error) {
     process.stdout.write(`::error::Failure issue could not run: ${error.message}\n`);

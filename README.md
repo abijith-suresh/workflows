@@ -56,49 +56,61 @@ A publish workflow that puts a `dev` build on npm on every merge can run the
 [failure-issue action](.github/actions/failure-issue/action.yml) as its final
 job, so a failed publish job opens one tracking issue assigned to the
 repository owner and the next successful built run closes it. Repeat failures
-comment on the same issue instead of opening new ones. Add it as the only step
-of a job that needs the publish jobs, with `issues: write` on that job alone:
+comment on the same issue instead of opening new ones. Add it under `jobs:` as
+the only step of a job that needs the publish jobs, with `issues: write` on
+that job alone:
 
 ```yaml
-failure-issue:
-  name: failure-issue
-  if: ${{ !cancelled() }}
-  needs: [dev]
-  runs-on: ubuntu-24.04
-  timeout-minutes: 5
-  permissions:
-    actions: read
-    issues: write
-  steps:
-    - uses: abijith-suresh/workflows/.github/actions/failure-issue@FULL_COMMIT_SHA # vX.Y.Z
-      with:
-        needs: ${{ toJSON(needs) }}
-        built: ${{ needs.dev.outputs.built }}
+  failure-issue:
+    name: failure-issue
+    if: ${{ !cancelled() }}
+    needs: [dev]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - uses: abijith-suresh/workflows/.github/actions/failure-issue@FULL_COMMIT_SHA # vX.Y.Z
+        with:
+          needs: ${{ toJSON(needs) }}
+          built: ${{ needs.dev.outputs.built }}
 ```
 
 Pass `built` only when a successful run can publish nothing — for example when
 the dev job skips its build for want of a pending changeset, or publishing is
-turned off. The publish job then outputs `built` as true only when a dev
-version was resolved and publishing is on, and a successful run with
-`built: false` does not count as a recovery, so it cannot hide an outage.
-Workflows whose every successful run builds omit `built` and need every
-publish job
-(a `build` job and its `npm` job, for a two-job dev build). The action's
-header comment lists its other inputs and defaults.
+turned off. Pass it as an explicit `true` or `false`: the publish job outputs
+`built` as true only when a dev version was resolved and publishing is on, and
+a successful run with `built: false` does not count as a recovery, so it
+cannot hide an outage. An empty `built` counts as unset. Workflows whose
+every successful run builds omit `built` and need every publish job (a
+`build` job and its `npm` job, for a two-job dev build). The action's header
+comment lists its other inputs and defaults.
 
-Give the dev job its own concurrency group, separate from the stable release
-job, without `queue: max` and with `cancel-in-progress: false`:
+A workflow-level concurrency block that queues the whole workflow — the
+`publish` group with `queue: max` in Outpost, Runnel, and Plansplease — must
+move onto the `release` job, with the `dev` job getting its own job-level
+group without `queue: max` and with `cancel-in-progress: false`. A job-level
+group under a workflow-level queue does not coalesce dev runs, because the
+workflow-level group applies to the whole run:
 
 ```yaml
+jobs:
+  dev:
     concurrency:
       group: dev-build
+      cancel-in-progress: false
+  release:
+    concurrency:
+      group: publish
+      queue: max
       cancel-in-progress: false
 ```
 
 A newer push then replaces the dev run waiting in the queue instead of
 queueing one build per merge, and a build that has started is never cancelled
 halfway; the replaced run raises no alert. The stable release job keeps its
-current queued group.
+queued group, now on the job itself.
 
 ## Continuous integration
 
