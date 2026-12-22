@@ -122,8 +122,9 @@ the only version source.
 
 Single-package repositories release with release-please and tag `vX.Y.Z`, the
 release-please default. Leave `include-v-in-tag` and `include-v-in-release-name`
-unset for the shared [release-please.yml](.github/workflows/release-please.yml). Workspaces that publish
-several packages with Changesets keep its `<package>@<version>` tags, and
+unset for the shared
+[release-please.yml](.github/workflows/release-please.yml). Workspaces that
+publish several packages with Changesets keep its `<package>@<version>` tags, and
 declare in `.changeset/config.json` which packages are versioned
 (`privatePackages`, `ignore`) and which of their files count as a change
 (`changedFilePatterns`). The changeset action reads those settings, so a

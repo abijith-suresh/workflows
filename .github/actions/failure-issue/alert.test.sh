@@ -7,13 +7,14 @@ trap 'rm -rf "$stub"' EXIT
 cat > "$stub/gh" << 'GH'
 #!/usr/bin/env bash
 # FAIL names the one command that fails, such as "issue create".
+[[ "$GH_REPO" == owner/repo ]] || exit 1
 case "$1 $2" in
   'issue list' | 'run view') ;;
   *) echo "$1 $2" >> "$CALLS"; printf '%s\n' "$@" > "$CALLS.$2" ;;
 esac
 [[ "$1 $2" == "${FAIL:-}" ]] && exit 1
 case "$1 $2" in
-  'issue list') echo "$OPEN_ISSUE" ;;
+  'issue list') [[ "$*" == *'--state open --label dev-build-failed '* ]] && echo "$OPEN_ISSUE" ;;
   'run view') echo '- Dev build: Publish' ;;
 esac
 exit 0
@@ -65,8 +66,8 @@ run failure 5 true
 check 'the comment goes to the open issue' "issue comment 5 --body Commit abc123 failed: $url  - Dev build: Publish" "$(paste -sd' ' "$CALLS.comment")"
 run success 5 true
 check 'the close links the good run' "issue close 5 --comment Commit abc123 succeeded: $url" "$(paste -sd' ' "$CALLS.close")"
-run 'success failure' 5 true 'run view'
-check 'failed jobs are named without step names' '- job1' "$(tail -n 1 "$CALLS.comment")"
+run 'failure success' 5 true 'run view'
+check 'only failed jobs are named without step names' '- job0' "$(tail -n 1 "$CALLS.comment")"
 for needs in '' '{}' '[]' success '{"a":{"result":"success"},"b":{}}'; do
   NEEDS_JSON="$needs" OPEN_ISSUE=5 BUILT=true bash alert.sh > /dev/null 2>&1
   check "bad needs fail: '$needs'" 1 "$?"
