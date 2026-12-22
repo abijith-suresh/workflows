@@ -10,7 +10,7 @@ on:
   workflow_call:
     inputs:
       major-update-policy:
-        description: Whether eligible major updates may enable auto-merge
+        description: compatible-majors lets eligible major updates auto-merge; any other value, such as patch-minor, does not
         required: false
         type: string
         default: compatible-majors
@@ -36,21 +36,6 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Validate major update policy
-        shell: bash
-        env:
-          MAJOR_UPDATE_POLICY: ${{ inputs.major-update-policy }}
-        run: |
-          set -euo pipefail
-          case "$MAJOR_UPDATE_POLICY" in
-            patch-minor|compatible-majors) ;;
-            *)
-              echo "Unsupported major-update-policy: $MAJOR_UPDATE_POLICY" >&2
-              echo "Use patch-minor or compatible-majors." >&2
-              exit 1
-              ;;
-          esac
-
       - name: Fetch Dependabot metadata
         id: metadata
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0

@@ -18,41 +18,14 @@ description: Track a failing publish job in one issue, and close it when the job
 #           needs: ${{ toJSON(needs) }}
 #           built: ${{ needs.dev.outputs.built }}
 #
-# It is the only job with issues: write; actions: read lets check.mjs list
-# the run's jobs for the failed step names. No checkout or secret is needed:
-# the step passes github.token as GH_TOKEN and uses the runner's gh and Node.
-# A failed needed job opens the issue or comments on the open one; a fully
-# successful run comments and closes it. Skipped or cancelled needed jobs,
-# and a successful run with built: false, change nothing. Pass built as an
-# explicit true or false, from a publish job output that is true only when a
-# dev version was resolved and publishing is on; an empty built counts as
-# unset. Omit it when every successful run builds. The assignee defaults to
-# the repository owner (pass an empty assignee for none), and is never
-# mentioned in the issue text.
+# It is the only job with issues: write; actions: read lets alert.sh name the
+# failed steps. The issue is assigned to the repository owner.
 inputs:
   needs:
     description: The calling job's needs context, passed as toJSON(needs)
     required: true
-  title:
-    description: Title of the tracking issue
-    required: false
-    default: Dev build is failing on main
-  label:
-    description: Label identifying the tracking issue; created if it is missing
-    required: false
-    default: dev-build-failed
-  # "@owner" is a sentinel check.mjs maps to the repository owner, so that
-  # an explicit empty assignee can mean no assignee.
-  assignee:
-    description: >-
-      Assignee for a newly opened issue; defaults to the repository owner.
-      Pass an empty value for no assignee
-    required: false
-    default: "@owner"
   built:
-    description: >-
-      Explicit true or false: false for a successful run that built nothing,
-      so it does not count as a recovery. Empty counts as unset
+    description: Pass false for a successful run that built nothing, so it does not count as a recovery
     required: false
     default: "true"
 
@@ -64,8 +37,5 @@ runs:
       env:
         GH_TOKEN: ${{ github.token }}
         NEEDS_JSON: ${{ inputs.needs }}
-        ISSUE_TITLE: ${{ inputs.title }}
-        ISSUE_LABEL: ${{ inputs.label }}
-        ISSUE_ASSIGNEE: ${{ inputs.assignee }}
         BUILT: ${{ inputs.built }}
-      run: node "$GITHUB_ACTION_PATH/check.mjs"
+      run: bash "$GITHUB_ACTION_PATH/alert.sh"
