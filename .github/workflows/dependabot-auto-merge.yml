@@ -1,9 +1,9 @@
 name: Dependabot auto-merge
 
-# Call from pull_request_target with contents: write and pull-requests: write on
-# the calling job. The workflow only reads Dependabot metadata and requests
-# auto-merge; it never checks out or runs pull request code, so the base
-# repository token is safe here. No stored token is needed.
+# Call from pull_request with contents: write and pull-requests: write on the
+# calling job. GitHub blocks pull_request_target on public repositories by
+# default. The workflow only reads Dependabot metadata and requests auto-merge;
+# it never checks out or runs pull request code. No stored token is needed.
 # Enable auto-merge in repository settings; branch protection still applies.
 # GitHub Actions updates stay manual because action pins execute code in CI.
 on:
@@ -25,7 +25,6 @@ jobs:
   dependabot-auto-merge:
     name: Enable auto-merge for eligible update
     if: >-
-      github.event_name == 'pull_request_target' &&
       github.actor == 'dependabot[bot]' &&
       github.event.pull_request.user.login == 'dependabot[bot]' &&
       github.event.pull_request.state == 'open' &&
