@@ -78,6 +78,9 @@ const cases = [
   ["patterns that are not a list fail", src, /must be arrays/, {}, { ".changeset/config.json": { changedFilePatterns: "src/**" } }],
   ["workspaces that match nothing fail", src, /no package here is versioned/, {}, { "package.json": { workspaces: ["nope/*"] } }],
   ["making the last versioned package private fails", { "apps/cli/package.json": { ...cli, private: true }, ".changeset/old.md": null }, /no package here is versioned/],
+  ["a config that versions nothing fails", { ".changeset/config.json": { ignore: ["@x/*"] }, ".changeset/old.md": null }, /no package here is versioned/],
+  ["a pull request can repair such a config", { ".changeset/config.json": config }, PASS, {}, { ".changeset/config.json": { ignore: ["@x/*"] } }],
+  ["a pull request can start versioning a package", { ".changeset/config.json": { privatePackages: { version: true } }, ...patch("@x/site") }, PASS],
   ["deleting the config fails", { ".changeset/config.json": null }, /could not run/],
   ["other events fail", src, /run this action on pull_request/, { BASE_SHA: "" }],
 ];

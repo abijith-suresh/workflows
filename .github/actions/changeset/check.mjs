@@ -1,8 +1,8 @@
 // Fails a pull request that changes a versioned package without a changeset.
 //
 // Run from a checkout of the pull request head. Packages and changesets are read
-// from there. The rules in .changeset/config.json are read from the base, so a
-// pull request cannot loosen its own check: `ignore` and `privatePackages` say
+// from there. What needs a changeset follows .changeset/config.json on the base, so
+// a pull request cannot loosen its own check: `ignore` and `privatePackages` say
 // which packages are versioned, and `changedFilePatterns` (relative to each
 // package, matched in order) says which files count as a change.
 //
@@ -42,8 +42,8 @@ function matches(patterns, path) {
   return matched;
 }
 
-function readConfig(base) {
-  const config = JSON.parse(git("show", `${base}:.changeset/config.json`));
+function parseConfig(text) {
+  const config = JSON.parse(text);
   const { changedFilePatterns = ["**"], ignore = [], baseBranch = "main", privatePackages } = config;
   if (!Array.isArray(changedFilePatterns) || !Array.isArray(ignore)) {
     throw new Error("changedFilePatterns and ignore must be arrays in .changeset/config.json");
@@ -54,7 +54,7 @@ function readConfig(base) {
 function readPackages(config) {
   const { workspaces } = readJson("package.json");
   const manifests = workspaces ? globSync(workspaces.map((dir) => `${dir}/package.json`)) : ["package.json"];
-  const packages = manifests.map((path) => {
+  return manifests.map((path) => {
     const { name, version, private: isPrivate, ...manifest } = readJson(path);
     return {
       name,
@@ -65,9 +65,6 @@ function readPackages(config) {
       ),
     };
   });
-  // Without this, a broken layout would leave nothing to check and always pass.
-  if (!packages.some(({ versioned }) => versioned)) throw new Error("no package here is versioned by Changesets");
-  return packages;
 }
 
 /** Read the `"name": bump` lines of a changeset. Any other line is an error. */
@@ -93,9 +90,14 @@ function check({ BASE_SHA, HEAD_REF, HEAD_REPO, BASE_REPO, PR_AUTHOR }) {
   const sameRepo = HEAD_REPO === BASE_REPO;
   if (sameRepo && PR_AUTHOR === "dependabot[bot]") pass("Dependabot pull request: no changeset required.");
 
-  const config = readConfig(git("merge-base", BASE_SHA, "HEAD").trim());
-  readJson(".changeset/config.json"); // The pull request must leave a readable config behind.
+  const start = git("merge-base", BASE_SHA, "HEAD").trim();
+  const config = parseConfig(git("show", `${start}:.changeset/config.json`));
   const packages = readPackages(config);
+  // `changeset version` will run with the pull request's own config, so changesets
+  // must fit that one. A layout that versions nothing would pass every later check.
+  const merged = readPackages(parseConfig(readFileSync(".changeset/config.json", "utf8")));
+  if (!merged.some(({ versioned }) => versioned)) throw new Error("no package here is versioned by Changesets");
+
   const changes = git("diff", "--name-only", "--no-renames", "-z", `${BASE_SHA}...HEAD`).split("\0").filter(Boolean);
   const isChangeset = (path) =>
     matchesGlob(path, ".changeset/*.md") && !/^(readme|agents|claude|gemini)\.md$/i.test(basename(path));
@@ -109,7 +111,7 @@ function check({ BASE_SHA, HEAD_REF, HEAD_REPO, BASE_REPO, PR_AUTHOR }) {
 
   const changesets = globSync(".changeset/*.md")
     .filter(isChangeset)
-    .map((path) => readChangeset(path, packages));
+    .map((path) => readChangeset(path, merged));
   const added = changesets.filter(({ path }) => changes.includes(path));
 
   // The versioned packages that ship `pkg`: itself, or whatever depends on it.
