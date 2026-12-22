@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.12.0](https://github.com/abijith-suresh/workflows/compare/v0.11.0...v0.12.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* shrink the failure alert and release workflows ([#69](https://github.com/abijith-suresh/workflows/issues/69))
+* **ci:** run one verify workflow for npm and bun projects ([#68](https://github.com/abijith-suresh/workflows/issues/68))
+
+### Features
+
+* **ci:** run one verify workflow for npm and bun projects ([#68](https://github.com/abijith-suresh/workflows/issues/68)) ([ea2b4f1](https://github.com/abijith-suresh/workflows/commit/ea2b4f12c999d1cf1fb221d583926a902167aa9c))
+
+
+### Bug Fixes
+
+* **dependabot:** run auto-merge on pull_request ([#71](https://github.com/abijith-suresh/workflows/issues/71)) ([8f49fae](https://github.com/abijith-suresh/workflows/commit/8f49fae6ef1a2155ec380adb38b644d8e5ef8bde))
+
+
+### Code Refactoring
+
+* shrink the failure alert and release workflows ([#69](https://github.com/abijith-suresh/workflows/issues/69)) ([0e09e6c](https://github.com/abijith-suresh/workflows/commit/0e09e6c425e83401b0ddd6a0d7eba16d3a0e1f66))
+
 ## [0.11.0](https://github.com/abijith-suresh/workflows/compare/v0.10.0...v0.11.0) (2026-12-15)
 
 
