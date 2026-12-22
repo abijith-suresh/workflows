@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.13.0](https://github.com/abijith-suresh/workflows/compare/v0.12.0...v0.13.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **changeset:** shrink the changeset check ([#73](https://github.com/abijith-suresh/workflows/issues/73))
+
+### Code Refactoring
+
+* **changeset:** shrink the changeset check ([#73](https://github.com/abijith-suresh/workflows/issues/73)) ([a7a6181](https://github.com/abijith-suresh/workflows/commit/a7a6181d1929c14ee79e99a8304073eb548b930c))
+
 ## [0.12.0](https://github.com/abijith-suresh/workflows/compare/v0.11.0...v0.12.0) (2026-12-22)
 
 
