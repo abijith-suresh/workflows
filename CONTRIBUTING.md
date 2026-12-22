@@ -19,7 +19,7 @@
    upstream release tags. Grant permissions per job, pass only named secrets,
    and isolate privileged jobs from untrusted PR code.
 4. Run `git diff --check` and `actionlint` from the root before handoff, and
-   validate changed JSON. There is no `package.json` or unit-test suite — do not
+   run the tests beside any action you change. There is no `package.json` — do not
    invent a `verify` script. [policy.yml](.github/workflows/policy.yml) owns the
    exact commands and tool versions, and policy CI is the final gate for
    workflows in this repository.
