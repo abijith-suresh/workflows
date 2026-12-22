@@ -5,7 +5,7 @@
    names unless the change includes a migration plan. A called job's `name:` is
    part of the check names callers require. Name inputs in kebab-case and
    secrets in UPPER_SNAKE_CASE, matching the repository secret callers pass.
-   Quality workflows keep a root verification script; do not add arbitrary
+   The CI workflow runs the root `verify` script; do not add arbitrary
    command or directory inputs. Change [templates/](templates/) in the same PR
    as the workflow or action they call.
 2. Put interfaces and executable rules in YAML. Use comments for caller setup
