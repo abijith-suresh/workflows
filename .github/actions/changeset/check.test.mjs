@@ -51,6 +51,7 @@ const cases = [
   ["a new versioned package needs a changeset", { "apps/new/package.json": { name: "@x/new", version: "0.0.0" } }, /@x\/new:/],
   ["every changed package must be named", { ...src, ...patch("@x/cli"), "apps/new/package.json": { name: "@x/new", version: "0.0.0" } }, /@x\/new:/],
   ["a pull request cannot loosen its own rules", { ...src, ".changeset/config.json": { changedFilePatterns: [] } }, missing],
+  ["a pull request cannot ignore its own package", { ...src, ".changeset/config.json": { ignore: ["@x/cli"], privatePackages: { version: true } }, ".changeset/old.md": null }, missing],
   ["ignored packages need nothing", src, PASS, {}, { ".changeset/config.json": { ignore: ["@x/cli"], privatePackages: { version: true } }, ".changeset/old.md": null }],
   ["private packages stay unversioned with version false", { "apps/site/a.ts": "1" }, PASS, {}, { ".changeset/config.json": { privatePackages: { version: false } } }],
   ["a pattern may start with ./", src, missing, {}, { ".changeset/config.json": { changedFilePatterns: ["./src/**"] } }],
