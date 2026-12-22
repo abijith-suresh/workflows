@@ -12,18 +12,14 @@ description: Fail a pull request that changes a versioned package without a chan
 #     steps:
 #       - uses: abijith-suresh/workflows/.github/actions/changeset@FULL_COMMIT_SHA # vX.Y.Z
 #
-# Run the job on every event: outside pull requests it passes, so the gate
-# never sees it skipped. The action checks out the pull request head itself.
-# Rules come from the caller's base branch: .changeset/config.json (ignore,
-# privatePackages, changedFilePatterns relative to each package) and the root
-# package.json workspaces, as dir or dir/* entries. check.mjs states the
-# exemptions.
+# Call it from pull_request only. The action checks out the pull request head
+# itself. Rules come from the caller's .changeset/config.json; check.mjs states
+# them and the exemptions.
 
 runs:
   using: composite
   steps:
     - name: Check out the pull request history
-      if: github.event_name == 'pull_request' || github.event_name == 'pull_request_target'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         ref: ${{ github.event.pull_request.head.sha }}
@@ -39,9 +35,7 @@ runs:
     - name: Require a changeset for changed versioned packages
       shell: bash
       env:
-        EVENT_NAME: ${{ github.event_name }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         HEAD_REF: ${{ github.event.pull_request.head.ref }}
         HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         BASE_REPO: ${{ github.event.pull_request.base.repo.full_name }}
