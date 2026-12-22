@@ -19,6 +19,7 @@ a job was cancelled|1|{"a":{"result":"success"},"b":{"result":"cancelled"}}
 a job was skipped|1|{"a":{"result":"success"},"b":{"result":"skipped"}}
 a job was skipped after a failure|1|{"a":{"result":"failure"},"b":{"result":"skipped"}}
 a result is missing|1|{"a":{"result":"success"},"b":{}}
+a job is not an object|5|{"a":{"result":"success"},"b":3}
 a result is unknown|1|{"a":{"result":"neutral"}}
 no needs|1|{}
 an array|1|["success"]
