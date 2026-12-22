@@ -41,14 +41,16 @@ and job names:
 | `release-please.yml` | `release-please` | root release-please config and manifest, `RELEASE_PLEASE_TOKEN` secret |
 | `vercel-preview-cleanup.yml` | `cleanup` | Vercel project link, `VERCEL_TOKEN` secret |
 
-Require exactly two checks in branch protection: `gate` and
-`pr-title / Validate title`. `gate` runs the
-[gate action](.github/actions/gate/action.yml), which fails unless every job
-in its `needs` succeeded. Repository-local jobs (a qpdf smoke, for example) go
-in `ci.yml` and in the gate's `needs`. Changesets workspaces also add a
-`changeset` job running the [changeset action](.github/actions/changeset/action.yml)
-to `ci.yml` and the gate's `needs`, and uninstall the Changesets bot. Keep no inline copies of the shared jobs.
-The shared workflow is the only implementation.
+Require exactly two checks in branch protection: `gate` and `pr-title /
+Validate title`. `gate` runs the [gate
+action](.github/actions/gate/action.yml), which fails unless every job in its
+`needs` succeeded. Repository-local jobs (a qpdf smoke, for example) go in
+`ci.yml` and in the gate's `needs`. Every job runs on every pull request: do
+not add path filters, because the gate treats a skipped job as a failure.
+Changesets workspaces also add a `changeset` job running the [changeset
+action](.github/actions/changeset/action.yml) to `ci.yml` and the gate's
+`needs`, and uninstall the Changesets bot. Keep no inline copies of the shared
+jobs. The shared workflow is the only implementation.
 
 ## Dev build failure alerts
 
@@ -77,40 +79,13 @@ that job alone:
           built: ${{ needs.dev.outputs.built }}
 ```
 
-Pass `built` only when a successful run can publish nothing — for example when
-the dev job skips its build for want of a pending changeset, or publishing is
-turned off. Pass it as an explicit `true` or `false`: the publish job outputs
-`built` as true only when a dev version was resolved and publishing is on, and
-a successful run with `built: false` does not count as a recovery, so it
-cannot hide an outage. An empty `built` counts as unset. Workflows whose
-every successful run builds omit `built` and need every publish job (a
-`build` job and its `npm` job, for a two-job dev build). The action's header
-comment lists its other inputs and defaults.
+Pass `built` as an explicit `true` or `false` when a successful run can publish
+nothing; `false` does not count as a recovery. Otherwise omit it and need every
+publish job. The action's header comment lists its other inputs.
 
-A workflow-level concurrency block that queues the whole workflow — the
-`publish` group with `queue: max` in Outpost, Runnel, and Plansplease — must
-move onto the `release` job, with the `dev` job getting its own job-level
-group without `queue: max` and with `cancel-in-progress: false`. A job-level
-group under a workflow-level queue does not coalesce dev runs, because the
-workflow-level group applies to the whole run:
-
-```yaml
-jobs:
-  dev:
-    concurrency:
-      group: dev-build
-      cancel-in-progress: false
-  release:
-    concurrency:
-      group: publish
-      queue: max
-      cancel-in-progress: false
-```
-
-A newer push then replaces the dev run waiting in the queue instead of
-queueing one build per merge, and a build that has started is never cancelled
-halfway; the replaced run raises no alert. The stable release job keeps its
-queued group, now on the job itself.
+Put concurrency on the jobs, not the workflow: `queue: max` on the release job,
+and a separate group without a queue on the dev job, so close merges publish one
+dev build.
 
 ## Continuous integration
 
@@ -137,14 +112,13 @@ Bun projects without a browser suite use
 
 | File | Default |
 |---|---|
-| `mise.toml` | the only tool version source, exact versions |
 | `.github/dependabot.yml` | weekly grouped minor and patch updates for the package manager and for GitHub Actions |
 | `release-please-config.json`, `.release-please-manifest.json` | single `node` package; before 1.0, features bump the patch and breaking changes the minor; default `v` tags |
 | `commitlint.config.ts` | the same types, length, and full-stop rules as the PR title check |
-| `biome.json` | formatter, recommended lint preset, Markdown and Astro overrides |
 
-Copy a default, then change it only where the project needs to. Keep
-project-specific Biome rule overrides beside the shared base.
+Copy a default, then change it only where the project needs to. Every project
+also pins its tools at exact versions in a root `mise.toml`, the only version
+source.
 
 ## Releases and tags
 
