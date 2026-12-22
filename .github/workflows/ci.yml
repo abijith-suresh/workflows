@@ -1,12 +1,17 @@
 name: CI
 
-# Callers need a root mise.toml with a Bun pin, a bun.lock with Playwright, and
-# a package.json with type-check, lint, format:check, test, build, and test:e2e
-# scripts. The Build step runs before the browser suite; test:e2e consumes that
-# build rather than building again. Every step runs; a missing or failing script
-# fails the job.
+# Callers need a root mise.toml that pins every tool exactly, one lockfile
+# (package-lock.json or bun.lock), and a root package.json with a verify script.
+# The browser suite is on by default: it needs Playwright in the lockfile, a
+# test:e2e script, and a verify script that leaves the build test:e2e serves.
 on:
   workflow_call:
+    inputs:
+      browser-tests:
+        description: Run test:e2e in Chromium, Firefox, and WebKit after verify
+        required: false
+        type: boolean
+        default: true
 
 permissions: {}
 
@@ -26,40 +31,42 @@ jobs:
       - name: Install tools from mise.toml
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 
-      - name: Cache Bun packages
+      - name: Cache packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
-          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock', 'bun.lockb') }}
-          restore-keys: bun-${{ runner.os }}-
+          path: |
+            ~/.npm
+            ~/.bun/install/cache
+          key: packages-${{ runner.os }}-${{ hashFiles('package-lock.json', 'bun.lock') }}
+          restore-keys: packages-${{ runner.os }}-
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        shell: bash
+        run: |
+          if [[ -f package-lock.json && ! -f bun.lock ]]; then
+            echo 'PACKAGE_MANAGER=npm' >> "$GITHUB_ENV"
+            npm ci
+          elif [[ -f bun.lock && ! -f package-lock.json ]]; then
+            echo 'PACKAGE_MANAGER=bun' >> "$GITHUB_ENV"
+            bun install --frozen-lockfile
+          else
+            echo '::error::Commit exactly one root lockfile: package-lock.json or bun.lock.'
+            exit 1
+          fi
 
-      - name: Type check
-        run: bun run type-check
-
-      - name: Lint
-        run: bun run lint
-
-      - name: Check formatting
-        run: bun run format:check
-
-      - name: Run tests
-        run: bun run test
-
-      - name: Build
-        run: bun run build
+      - name: Verify project
+        run: '"$PACKAGE_MANAGER" run verify'
 
       - name: Install Playwright browsers
-        run: bunx playwright install --with-deps chromium firefox webkit
+        if: inputs.browser-tests
+        run: node_modules/.bin/playwright install --with-deps chromium firefox webkit
 
       - name: Run browser tests
-        # test:e2e consumes the build from the Build step.
-        run: bun run test:e2e
+        if: inputs.browser-tests
+        run: '"$PACKAGE_MANAGER" run test:e2e'
 
       - name: Upload browser failure artifacts
-        if: failure()
+        if: failure() && inputs.browser-tests
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: browser-test-results

@@ -35,14 +35,14 @@ and job names:
 
 | Caller file | Jobs | Extra setup |
 |---|---|---|
-| `ci.yml` | `ci`, `dependency-review`, `gate` | root `mise.toml`, `bun.lock`, package scripts; dependency review needs a public repository or the licensing for it |
+| `ci.yml` | `ci`, `dependency-review`, `gate` | root `mise.toml`, one lockfile, a `verify` script; dependency review needs a public repository or the licensing for it |
 | `pr-title.yml` | `pr-title` | none |
 | `dependabot-auto-merge.yml` | `dependabot` | Dependabot config and auto-merge enabled in repository settings |
 | `release-please.yml` | `release-please` | root release-please config and manifest, `RELEASE_PLEASE_TOKEN` secret |
 | `vercel-preview-cleanup.yml` | `cleanup` | Vercel project link, `VERCEL_TOKEN` secret |
 
-Require exactly two checks in branch protection: `gate` and `pr-title /
-Validate title`. `gate` runs the [gate
+Require exactly two checks in branch protection: `gate` and
+`pr-title / Validate title`. `gate` runs the [gate
 action](.github/actions/gate/action.yml), which fails unless every job in its
 `needs` succeeded. Repository-local jobs (a qpdf smoke, for example) go in
 `ci.yml` and in the gate's `needs`. Every job runs on every pull request: do
@@ -89,22 +89,20 @@ dev build.
 
 ## Continuous integration
 
-[ci.yml](.github/workflows/ci.yml) is the shared CI for Astro projects: Bun
-from the root `mise.toml`, a frozen install, then type check, lint, format
-check, tests, build, and the Playwright browser suite as separate steps. There
-are no inputs. Every step runs; a missing or failing script fails the job.
+[ci.yml](.github/workflows/ci.yml) is the shared CI for every project. It
+installs the tools pinned in the root `mise.toml`, installs from the one
+lockfile (npm or Bun), and runs the root `verify` script. Put every check that
+is not a browser test in `verify`, so CI and a local run agree.
 
-The Build step runs before the browser suite, and `test:e2e` consumes that
-build: it runs Playwright, which owns its preview server through the config,
-without building again. For a clean local run, callers can add a
-`test:e2e:build` script that runs `bun run build && bun run test:e2e`; CI does
-not call it. When the browser run fails, `test-results/` and
-`playwright-report/` upload as the `browser-test-results` artifact.
+It then runs `test:e2e` in Chromium, Firefox, and WebKit against the build that
+`verify` left behind. When that fails, `test-results/` and `playwright-report/`
+upload as the `browser-test-results` artifact. Projects without a browser suite
+turn it off:
 
-Bun projects without a browser suite use
-[bun-quality.yml](.github/workflows/bun-quality.yml), and npm projects use
-[npm-quality.yml](.github/workflows/npm-quality.yml). Both run the root
-`verify` script.
+```yaml
+    with:
+      browser-tests: false
+```
 
 ## Shared defaults
 
@@ -116,9 +114,9 @@ Bun projects without a browser suite use
 | `release-please-config.json`, `.release-please-manifest.json` | single `node` package; before 1.0, features bump the patch and breaking changes the minor; default `v` tags |
 | `commitlint.config.ts` | the same types, length, and full-stop rules as the PR title check |
 
-Copy a default, then change it only where the project needs to. Every project
-also pins its tools at exact versions in a root `mise.toml`, the only version
-source.
+Copy a default, then change it only where the project needs to. Projects that
+use the shared CI also pin their tools at exact versions in a root `mise.toml`,
+the only version source.
 
 ## Releases and tags
 
