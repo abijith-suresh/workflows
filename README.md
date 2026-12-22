@@ -39,7 +39,6 @@ and job names:
 | `pr-title.yml` | `pr-title` | none |
 | `dependabot-auto-merge.yml` | `dependabot` | Dependabot config and auto-merge enabled in repository settings |
 | `release-please.yml` | `release-please` | root release-please config and manifest, `RELEASE_PLEASE_TOKEN` secret |
-| `vercel-preview-cleanup.yml` | `cleanup` | Vercel project link, `VERCEL_TOKEN` secret |
 
 Require exactly two checks in branch protection: `gate` and
 `pr-title / Validate title`. `gate` runs the [gate
