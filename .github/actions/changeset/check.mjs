@@ -16,7 +16,7 @@
 
 import { execFileSync } from "node:child_process";
 import { globSync, readFileSync } from "node:fs";
-import { basename, dirname, matchesGlob } from "node:path";
+import { basename, dirname, matchesGlob, normalize } from "node:path";
 
 const git = (...args) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
 const readJson = (path) => JSON.parse(readFileSync(path, "utf8"));
@@ -37,7 +37,7 @@ function matches(patterns, path) {
   let matched = false;
   for (const pattern of patterns) {
     const negated = pattern.startsWith("!");
-    if (matchesGlob(path, negated ? pattern.slice(1) : pattern)) matched = !negated;
+    if (matchesGlob(path, normalize(negated ? pattern.slice(1) : pattern))) matched = !negated;
   }
   return matched;
 }
@@ -54,8 +54,7 @@ function readConfig(base) {
 function readPackages(config) {
   const { workspaces } = readJson("package.json");
   const manifests = workspaces ? globSync(workspaces.map((dir) => `${dir}/package.json`)) : ["package.json"];
-  if (manifests.length === 0) throw new Error("No package matches the workspaces in package.json");
-  return manifests.map((path) => {
+  const packages = manifests.map((path) => {
     const { name, version, private: isPrivate, ...manifest } = readJson(path);
     return {
       name,
@@ -66,22 +65,27 @@ function readPackages(config) {
       ),
     };
   });
+  // Without this, a broken layout would leave nothing to check and always pass.
+  if (!packages.some(({ versioned }) => versioned)) throw new Error("no package here is versioned by Changesets");
+  return packages;
 }
 
 /** Read the `"name": bump` lines of a changeset. Any other line is an error. */
 function readChangeset(path, packages) {
   const front = /^---\r?\n([^]*?)^---\s*$/m.exec(readFileSync(path, "utf8").trimStart());
   if (front?.index !== 0) fail(`${path} has no front matter.`);
-  const names = [];
+  const releases = new Map();
   for (const line of front[1].split(/\r?\n/).filter((text) => text.trim() !== "")) {
-    const [, , name, bump] = /^(?!@)(["']?)([\w@][\w@./-]*)\1: +["']?(major|minor|patch|none)["']?\s*$/.exec(line) ?? [];
+    const [, , name, , bump] =
+      /^(?!@)(["']?)([\w@][\w@./-]*)\1: +(["']?)(major|minor|patch|none)\3\s*$/.exec(line) ?? [];
     if (!name) fail(`${path}: cannot read ${JSON.stringify(line)}.`);
+    if (releases.has(name)) fail(`${path}: ${name} is listed twice.`);
     if (!packages.some((pkg) => pkg.name === name && pkg.versioned)) {
       fail(`${path}: ${name} is not a package that Changesets versions here.`);
     }
-    if (bump !== "none") names.push(name);
+    releases.set(name, bump);
   }
-  return { path, names, empty: front[1].trim() === "" };
+  return { path, releases, empty: releases.size === 0 };
 }
 
 function check({ BASE_SHA, HEAD_REF, HEAD_REPO, BASE_REPO, PR_AUTHOR }) {
@@ -90,9 +94,11 @@ function check({ BASE_SHA, HEAD_REF, HEAD_REPO, BASE_REPO, PR_AUTHOR }) {
   if (sameRepo && PR_AUTHOR === "dependabot[bot]") pass("Dependabot pull request: no changeset required.");
 
   const config = readConfig(git("merge-base", BASE_SHA, "HEAD").trim());
+  readJson(".changeset/config.json"); // The pull request must leave a readable config behind.
   const packages = readPackages(config);
   const changes = git("diff", "--name-only", "--no-renames", "-z", `${BASE_SHA}...HEAD`).split("\0").filter(Boolean);
-  const isChangeset = (path) => matchesGlob(path, ".changeset/*.md") && basename(path) !== "README.md";
+  const isChangeset = (path) =>
+    matchesGlob(path, ".changeset/*.md") && !/^(readme|agents|claude|gemini)\.md$/i.test(basename(path));
 
   const isReleaseOutput = (path) =>
     path.startsWith(".changeset/") ||
@@ -120,7 +126,7 @@ function check({ BASE_SHA, HEAD_REF, HEAD_REPO, BASE_REPO, PR_AUTHOR }) {
       .sort((a, b) => b.dir.length - a.dir.length)[0];
     if (!pkg || !matches(config.changedFilePatterns, pkg.dir === "." ? path : path.slice(pkg.dir.length + 1))) continue;
     for (const name of shippedBy(pkg)) {
-      if (!added.some(({ names }) => names.includes(name))) missing.set(name, [...(missing.get(name) ?? []), path]);
+      if (!added.some(({ releases }) => (releases.get(name) ?? "none") !== "none")) missing.set(name, [...(missing.get(name) ?? []), path]);
     }
   }
 

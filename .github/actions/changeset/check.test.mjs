@@ -15,6 +15,7 @@ const base = {
   "package.json": { private: true, workspaces: ["apps/*", "packages/util", "packages/core"] },
   ".changeset/config.json": config,
   ".changeset/README.md": "About changesets",
+  ".changeset/AGENTS.md": "About changesets",
   ".changeset/old.md": '---\n"@x/cli": minor\n---\n\nAlready on main.\n',
   "apps/cli/package.json": cli,
   "apps/site/package.json": { name: "@x/site", version: "0.0.0", private: true, dependencies: { "@x/core": "*" } },
@@ -26,13 +27,13 @@ const patch = (name, bump = "patch") => ({ ".changeset/new.md": `---\n"${name}":
 const raw = (text) => ({ ...src, ".changeset/new.md": text });
 const dependabot = { PR_AUTHOR: "dependabot[bot]" };
 const release = { HEAD_REF: "changeset-release/main" };
-const output = { ".changeset/old.md": null, "apps/cli/package.json": { ...cli, version: "1.1.0" }, "apps/cli/CHANGELOG.md": "1.1.0" };
+const output = { ".changeset/old.md": null, "apps/cli/package.json": { ...cli, version: "1.1.0" }, "apps/cli/CHANGELOG.md": "1.1.0", "package-lock.json": "{}" };
 const fork = { HEAD_REPO: "fork/r" };
 
 const PASS = 0;
 const missing = /changed without a changeset[^]*@x\/cli:/;
 const cases = [
-  // name, files changed by the pull request (null deletes), expected, environment, base files
+  // name, files changed by the pull request (null deletes), expected, environment, base files, files main gained since
   ["a package change needs a changeset", src, missing],
   ["a changeset covers it", { ...src, ...patch("@x/cli") }, PASS],
   ["a changeset already on main does not cover it", { ...src, "README.md": "x" }, missing],
@@ -50,12 +51,20 @@ const cases = [
   ["a new versioned package needs a changeset", { "apps/new/package.json": { name: "@x/new", version: "0.0.0" } }, /@x\/new:/],
   ["every changed package must be named", { ...src, ...patch("@x/cli"), "apps/new/package.json": { name: "@x/new", version: "0.0.0" } }, /@x\/new:/],
   ["a pull request cannot loosen its own rules", { ...src, ".changeset/config.json": { changedFilePatterns: [] } }, missing],
-  ["ignored packages need nothing", src, PASS, {}, { ".changeset/config.json": { ignore: ["@x/*"] }, ".changeset/old.md": null }],
+  ["ignored packages need nothing", src, PASS, {}, { ".changeset/config.json": { ignore: ["@x/cli"], privatePackages: { version: true } }, ".changeset/old.md": null }],
+  ["private packages stay unversioned with version false", { "apps/site/a.ts": "1" }, PASS, {}, { ".changeset/config.json": { privatePackages: { version: false } } }],
+  ["a pattern may start with ./", src, missing, {}, { ".changeset/config.json": { changedFilePatterns: ["./src/**"] } }],
+  ["changes main gained do not count", { "README.md": "1" }, PASS, {}, {}, src],
+  ["rules main gained do not count", src, missing, {}, {}, { ".changeset/config.json": { changedFilePatterns: [] } }],
+  ["an empty changeset on main does not cover it", src, missing, {}, { ".changeset/empty.md": "---\n---\n" }],
   ["private packages can be versioned", { "apps/site/a.ts": "1" }, /@x\/site:/, {}, { ".changeset/config.json": { privatePackages: { version: true } } }],
   ["a single-package repository is its own package", { "a.ts": "1" }, /^solo:/m, {}, { "package.json": { name: "solo", version: "1.0.0" }, ".changeset/old.md": null }],
   ["an unknown package fails", patch("@x/typo"), /@x\/typo is not a package/],
   ["an unversioned package fails", patch("@x/site"), /@x\/site is not a package/],
   ["a rename that strands a pending changeset fails", { "apps/cli/package.json": { ...cli, name: "@x/new" }, ...patch("@x/new") }, /old.md: @x\/cli is not a package/],
+  ["a package listed twice fails", raw('---\n"@x/cli": patch\n"@x/cli": none\n---\n'), /listed twice/],
+  ["unbalanced quotes fail", raw('---\n"@x/cli": "patch\n---\n'), /cannot read/],
+  ["Windows line endings are fine", raw('---\r\n"@x/cli": patch\r\n---\r\n'), PASS],
   ["an unknown bump fails", patch("@x/cli", "huge"), /cannot read/],
   ["an unquoted scope fails, as in YAML", raw("---\n@x/cli: patch\n---\n"), /cannot read/],
   ["missing front matter fails", raw("Fix.\n"), /no front matter/],
@@ -67,11 +76,13 @@ const cases = [
   ["a fork is not the version pull request", output, missing, { ...release, ...fork }],
   ["a missing config fails", src, /could not run/, {}, { ".changeset/config.json": null }],
   ["patterns that are not a list fail", src, /must be arrays/, {}, { ".changeset/config.json": { changedFilePatterns: "src/**" } }],
-  ["workspaces that match nothing fail", src, /No package matches/, {}, { "package.json": { workspaces: ["nope/*"] } }],
+  ["workspaces that match nothing fail", src, /no package here is versioned/, {}, { "package.json": { workspaces: ["nope/*"] } }],
+  ["making the last versioned package private fails", { "apps/cli/package.json": { ...cli, private: true }, ".changeset/old.md": null }, /no package here is versioned/],
+  ["deleting the config fails", { ".changeset/config.json": null }, /could not run/],
   ["other events fail", src, /run this action on pull_request/, { BASE_SHA: "" }],
 ];
 
-for (const [name, files, expected, env = {}, baseFiles = {}] of cases) {
+for (const [name, files, expected, env = {}, baseFiles = {}, mainGained] of cases) {
   test(name, (t) => {
     const cwd = mkdtempSync(join(tmpdir(), "changeset-"));
     t.after(() => rmSync(cwd, { recursive: true, force: true }));
@@ -90,7 +101,12 @@ for (const [name, files, expected, env = {}, baseFiles = {}] of cases) {
       return git("rev-parse", "HEAD").trim();
     };
     git("init", "-q");
-    const BASE_SHA = commit({ ...base, ...baseFiles });
+    let BASE_SHA = commit({ ...base, ...baseFiles });
+    if (mainGained) {
+      const start = BASE_SHA;
+      BASE_SHA = commit(mainGained);
+      git("checkout", "-q", "--detach", start);
+    }
     commit(files);
     const repos = { HEAD_REF: "feature", HEAD_REPO: "o/r", BASE_REPO: "o/r", PR_AUTHOR: "someone" };
     const result = spawnSync(process.execPath, [script], { cwd, encoding: "utf8", env: { ...process.env, BASE_SHA, ...repos, ...env } });
