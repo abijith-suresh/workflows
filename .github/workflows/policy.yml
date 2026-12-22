@@ -50,7 +50,8 @@ jobs:
       - name: Test the actions
         run: |
           bash .github/actions/gate/gate.test.sh
-          node --test .github/actions/*/check.test.mjs
+          bash .github/actions/failure-issue/alert.test.sh
+          node --test .github/actions/changeset/check.test.mjs
 
       - name: Run the gate action itself
         uses: ./.github/actions/gate
