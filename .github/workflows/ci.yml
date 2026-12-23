@@ -101,18 +101,29 @@ jobs:
               errors.append("changesets must be true exactly when .changeset/config.json exists.")
 
           # OWNER/REPO/PATH@REF, where a ref can hold slashes: the caller's own file.
-          path = re.match(r"[^/]+/[^/]+/(\.github/workflows/[^/@]+)@", env["WORKFLOW_REF"])[1]
-          jobs = yaml.safe_load(Path(path).read_bytes())["jobs"]
+          path = re.match(r"[^/]+/[^/]+/(\.github/workflows/[^/]+?\.ya?ml)@", env["WORKFLOW_REF"])[1]
+          # BaseLoader keeps every value a string; YAML would read a job named on as true.
+          jobs = yaml.load(Path(path).read_bytes(), yaml.BaseLoader)["jobs"]
           if "gate" not in jobs:
               errors.append(f"{path} needs a job named gate.")
           else:
-              needs = jobs["gate"].get("needs", [])
+              gate = jobs["gate"]
+              needs = gate.get("needs", [])
               missing = set(jobs) - {"gate"} - set([needs] if isinstance(needs, str) else needs)
               if missing:
                   errors.append(f"{path}: add {', '.join(sorted(missing))} to the needs of gate.")
-              condition = str(jobs["gate"].get("if")).strip()
-              if not re.fullmatch(r"always\(\)|\$\{\{\s*always\(\)\s*\}\}", condition):
+              bare = lambda value: re.sub(r"[\s${}]", "", str(value))
+              if bare(gate.get("if")) != "always()":
                   errors.append(f"{path}: gate needs if: always(), or a skipped gate counts as passed.")
+              step, *others = gate.get("steps") or [{}]
+              if (
+                  others
+                  or "continue-on-error" in gate
+                  or set(step) - {"name", "uses", "with"}
+                  or not step.get("uses", "").startswith("abijith-suresh/workflows/.github/actions/gate@")
+                  or bare(step.get("with", {}).get("needs")) != "toJSON(needs)"
+              ):
+                  errors.append(f"{path}: gate runs only the gate action, with its needs from toJSON(needs).")
 
           for error in errors:
               print(f"::error::{error}")

@@ -44,7 +44,8 @@ Require exactly two checks in branch protection: `gate` and
 `pr-title / Validate title`. `gate` runs the [gate
 action](.github/actions/gate/action.yml), which fails unless every job in its
 `needs` succeeded. Keep its `if: always()`: GitHub counts a skipped required
-check as passed, so a cancelled run must still produce a failing gate.
+check as passed, so a run cancelled before its jobs finish must still get a
+failing gate.
 Repository-local jobs (a qpdf smoke, for example) go in `ci.yml` and in the
 gate's `needs`. Every job runs on every pull request: do not add path filters,
 because the gate treats a skipped job as a failure. Keep no inline copies of the
@@ -105,8 +106,8 @@ Callers differ only in their settings:
 
 A setting and its script must come and go together: CI fails when only one of
 them is there. A pull request that removes both passes, so look for that in
-review. CI also fails when the caller's `gate` does not need every other job in
-its file, or can be skipped.
+review. `ci / verify` also fails when the caller's `gate` does not need every
+other job in its file, can be skipped, or does more than run the gate action.
 
 When a browser job leaves results, passed or failed, they upload as
 `browser-results-<job>`. The last inner job, `result`, fails unless every other

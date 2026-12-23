@@ -100,6 +100,7 @@ class Settings(Case):
         extra = TEMPLATE.replace("  gate:\n", qpdf + "  gate:\n")
         listed = extra.replace("needs: [ci]", "needs: [ci, qpdf]")
         skippable = "gate needs if: always()"
+        only_action = "gate runs only the gate action"
         cases = [
             ("the template", TEMPLATE, None),
             ("a listed local job", listed, None),
@@ -113,6 +114,14 @@ class Settings(Case):
             ("no gate", TEMPLATE.replace("  gate:\n", "  check:\n"), "needs a job named gate"),
             ("no if", TEMPLATE.replace("    if: always()\n", ""), skippable),
             ("not on cancel", TEMPLATE.replace("if: always()", "if: ${{ !cancelled() }}"), skippable),
+            ("always() with spaces", TEMPLATE.replace("if: always()", "if: always( )"), None),
+            ("a job YAML reads as true", extra.replace("qpdf", "on").replace("needs: [ci]", "needs: [ci, yes]"), "add on to the needs of gate"),
+            ("a hardcoded result", TEMPLATE.replace("${{ toJSON(needs) }}", '{"ci":{"result":"success"}}'), only_action),
+            ("a gate step that can be skipped", TEMPLATE.replace("        uses: abijith", "        if: false\n        uses: abijith"), only_action),
+            ("a gate step that may fail", TEMPLATE.replace("        uses: abijith", "        continue-on-error: true\n        uses: abijith"), only_action),
+            ("a gate job that may fail", TEMPLATE.replace("    needs: [ci]\n", "    needs: [ci]\n    continue-on-error: true\n"), only_action),
+            ("a gate without the action", TEMPLATE[: TEMPLATE.index("    steps:")] + "    steps:\n      - run: 'true'\n", only_action),
+            ("a gate without steps", TEMPLATE[: TEMPLATE.index("    steps:")], only_action),
             ("always() and more", TEMPLATE.replace("if: always()", "if: always() && github.actor != 'x'"), skippable),
         ]
         for name, caller, error in cases:
@@ -193,7 +202,7 @@ class Wiring(Case):
             with self.subTest(job=job, name=name):
                 self.assertEqual(step(job, name)["run"].splitlines()[-1], command)
                 self.assertEqual(step(job, name).get("if"), "inputs.npm-package" if command == "npm run pack:check" else None)
-        self.assertNotIn("continue-on-error", (ROOT / ".github/workflows/ci.yml").read_text())
+        self.assertNotIn("continue-on-error:", (ROOT / ".github/workflows/ci.yml").read_text())
 
     def test_every_gate_always_runs_and_needs_every_job(self):
         gates = [("ci.yml", JOBS, "result")]
