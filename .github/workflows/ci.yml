@@ -4,6 +4,9 @@ name: CI
 # (package-lock.json or bun.lock), and a root package.json with a verify script.
 # The browser suite is on by default: it needs Playwright in the lockfile, a
 # test:e2e script, and a verify script that leaves the build test:e2e serves.
+# Browsers are remote: the Playwright test runner connects by itself, other
+# scripts connect to PW_TEST_CONNECT_WS_ENDPOINT instead of calling launch(), and
+# downloads need saveAs() because path() is unavailable.
 on:
   workflow_call:
     inputs:
@@ -57,13 +60,56 @@ jobs:
       - name: Verify project
         run: '"$PACKAGE_MANAGER" run verify'
 
-      - name: Install Playwright browsers
+      # The browsers run in Playwright's own image, which already holds the Ubuntu
+      # packages they need; the tests stay on the runner and connect to it. The
+      # server has no authentication, so it listens on loopback only. Without
+      # --rm, a crashed server keeps its log.
+      - name: Start Playwright browsers
         if: inputs.browser-tests
-        run: node_modules/.bin/playwright install --with-deps chromium firefox webkit
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          version=$(node_modules/.bin/playwright --version || true)
+          version=${version#Version }
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Browser tests need a released Playwright version installed at the root (found '$version')."
+            exit 1
+          fi
+
+          image=mcr.microsoft.com/playwright:v$version-noble
+          attempt=1
+          until timeout 3m docker pull "$image"; do
+            if (( attempt == 3 )); then
+              echo "::error::Could not pull $image in $attempt attempts."
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 5
+          done
+
+          endpoint=ws://127.0.0.1:17321/
+          docker run --detach --name playwright --init --ipc=host --network=host --user pwuser \
+            --volume "$PWD/node_modules:/caller/node_modules:ro" "$image" \
+            node /caller/node_modules/.bin/playwright run-server --host 127.0.0.1 --port 17321
+          for _ in {1..30}; do
+            if [[ "$(docker logs playwright 2>&1)" == *"Listening on $endpoint"* ]]; then
+              echo "PW_TEST_CONNECT_WS_ENDPOINT=$endpoint" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs playwright || true
+          echo '::error::The Playwright server did not start within 30 seconds.'
+          exit 1
 
       - name: Run browser tests
+        id: e2e
         if: inputs.browser-tests
         run: '"$PACKAGE_MANAGER" run test:e2e'
+
+      - name: Show Playwright server log
+        if: failure() && steps.e2e.outcome == 'failure'
+        run: docker logs playwright
 
       - name: Upload browser failure artifacts
         if: failure() && inputs.browser-tests
