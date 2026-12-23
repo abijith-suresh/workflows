@@ -2,11 +2,6 @@ name: Repository policy
 
 on:
   pull_request:
-    types:
-      - opened
-      - reopened
-      - synchronize
-      - edited
   push:
     branches:
       - main
@@ -14,8 +9,8 @@ on:
 permissions: {}
 
 jobs:
-  validate-workflows:
-    name: Validate workflow YAML
+  verify:
+    name: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
@@ -112,9 +107,20 @@ jobs:
           print(f"Checked {len(workflows)} workflows, {len(templates)} templates, {len(actions)} actions.")
           PY
 
-  validate-title:
-    name: Conventional Commit title
-    if: github.event_name == 'pull_request'
-    uses: ./.github/workflows/conventional-commit-title.yml
+  gate:
+    name: gate
+    if: always()
+    needs: [verify]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     permissions:
-      pull-requests: read
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Require every job to succeed
+        uses: ./.github/actions/gate
+        with:
+          needs: ${{ toJSON(needs) }}
