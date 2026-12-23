@@ -1,8 +1,8 @@
 // Fails a pull request that changes a versioned package without a changeset.
 //
 // Run from a checkout of the pull request head. Packages and changesets are read
-// from there. What needs a changeset follows .changeset/config.json on the base, so
-// a pull request cannot loosen its own check: `ignore` and `privatePackages` say
+// from there. What needs a changeset follows .changeset/config.json on the base, if
+// it has one, so a pull request cannot loosen its own check: `ignore` and `privatePackages` say
 // which packages are versioned, and `changedFilePatterns` (relative to each
 // package, matched in order) says which files count as a change.
 //
@@ -91,7 +91,10 @@ function check({ BASE_SHA, HEAD_REF, HEAD_REPO, BASE_REPO, PR_AUTHOR }) {
   if (sameRepo && PR_AUTHOR === "dependabot[bot]") pass("Dependabot pull request: no changeset required.");
 
   const start = git("merge-base", BASE_SHA, "HEAD").trim();
-  const config = parseConfig(git("show", `${start}:.changeset/config.json`));
+  const path = ".changeset/config.json";
+  // The pull request that introduces Changesets has only its own config to follow.
+  const onBase = git("ls-tree", "--name-only", start, path) !== "";
+  const config = parseConfig(onBase ? git("show", `${start}:${path}`) : readFileSync(path, "utf8"));
   const packages = readPackages(config);
   // `changeset version` will run with the pull request's own config, so changesets
   // must fit that one. A layout that versions nothing would pass every later check.

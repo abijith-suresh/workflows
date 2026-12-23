@@ -233,10 +233,11 @@ jobs:
           "$PACKAGE_MANAGER" run test:e2e "${args[@]}"
 
       - name: Show Playwright server log
-        if: failure() && steps.e2e.outcome == 'failure'
+        if: always() && (steps.e2e.outcome == 'failure' || steps.e2e.outcome == 'cancelled')
         run: docker logs playwright
 
-      # A job that hits its time limit counts as cancelled, and needs its trace most.
+      # Playwright writes results as tests finish. A job that hits its time limit may
+      # leave none: set globalTimeout below it to get a report.
       - name: Upload browser results
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
