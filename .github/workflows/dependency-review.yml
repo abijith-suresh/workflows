@@ -1,6 +1,7 @@
 name: Dependency review
 
-# Call from pull_request. Requires a public repository or a private repository
+# ci.yml already runs this. Call it directly, from pull_request, only in a project
+# that cannot use ci.yml. Requires a public repository or a private repository
 # with the GitHub security licensing needed for dependency review.
 on:
   workflow_call:

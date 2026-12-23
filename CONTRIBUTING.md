@@ -5,21 +5,22 @@
    names unless the change includes a migration plan. A called job's `name:` is
    part of the check names callers require. Name inputs in kebab-case and
    secrets in UPPER_SNAKE_CASE, matching the repository secret callers pass.
-   The CI workflow runs the root `verify` script; do not add arbitrary
-   command or directory inputs. Change [templates/](templates/) in the same PR
-   as the workflow or action they call.
+   The CI workflow runs named root scripts; do not add command, directory, or
+   runner inputs. A new job in `ci.yml` also goes in its `result` job. Change
+   [templates/](templates/) in the same PR as the workflow or action they call.
 2. Put interfaces and executable rules in YAML. Use comments for caller setup
    or tradeoffs the code cannot explain. Markdown covers purpose and process,
    without parallel catalogs or copies of workflow rules. Called workflows
-   check out the caller, so helper scripts in this repository are unavailable
-   to their jobs; a composite action can keep a script beside its
-   `action.yml`, with tests that policy CI runs.
+   check out the caller, so `./` in their steps is the caller's repository. Use
+   `$/.github/actions/<name>` for an action of this repository at the same
+   commit. A composite action keeps its script beside its `action.yml`. Short
+   scripts stay inline in the workflow. Policy CI runs the tests for both.
 3. Review workflows and dependency updates as executable code. Pin third-party
    actions to full SHAs with version comments and verify them against official
    upstream release tags. Grant permissions per job, pass only named secrets,
    and isolate privileged jobs from untrusted PR code.
 4. Run `git diff --check` and `actionlint` from the root before handoff, and
-   run the tests beside any action you change. There is no `package.json` — do not
+   run the tests beside any action or workflow you change. There is no `package.json` — do not
    invent a `verify` script. [policy.yml](.github/workflows/policy.yml) owns the
    exact commands and tool versions, and policy CI is the final gate for
    workflows in this repository.

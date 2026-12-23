@@ -42,11 +42,12 @@ jobs:
         with:
           node-version: '24.20.0'
 
-      - name: Test the actions
+      - name: Test the actions and shared CI
         run: |
           bash .github/actions/gate/gate.test.sh
           bash .github/actions/failure-issue/alert.test.sh
           node --test .github/actions/changeset/check.test.mjs
+          python3 .github/workflows/ci.test.py
 
       - name: Run the gate action itself
         uses: ./.github/actions/gate
@@ -79,7 +80,9 @@ jobs:
                   if not match or line.lstrip().startswith("#"):
                       continue
                   ref, rest = match.groups()
-                  if ref.startswith("./") or ref.startswith("docker://"):
+                  if ref.startswith("$/") and not Path(ref[2:]).exists():
+                      errors.append(f"{path}:{number}: {ref} does not exist")
+                  if ref.startswith(("./", "$/", "docker://")):
                       continue
                   if path in templates and placeholder.match(ref):
                       if "# vX.Y.Z" not in rest:

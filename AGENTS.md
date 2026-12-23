@@ -5,6 +5,7 @@ Reusable GitHub Actions workflows and default repository configuration for the o
 ## The Project
 Core promise: one shared implementation of standard repository setup, adopted by full-SHA pin, so callers get identical behavior and can audit exactly what runs.
 Philosophy: executable truth lives in YAML. Workflows declare their own contract; prose explains purpose and adoption and never restates the rules.
+Scope: `ci.yml` is for Node and Bun projects; README.md § New kind of project covers the rest.
 Non-goals: an app, runtime library, or end-user product; caller-specific triggers, deployment, and publishing stay in the caller.
 Status: live (maintenance).
 
