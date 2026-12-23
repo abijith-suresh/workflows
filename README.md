@@ -40,12 +40,13 @@ and job names:
 | `release-please.yml` | `release-please` | root release-please config and manifest, `RELEASE_PLEASE_TOKEN` secret |
 | `publish.yml` | `release`, `dev` | npm packages only, instead of `release-please.yml`; see [Publishing to npm](#publishing-to-npm) |
 
-Require exactly two checks in branch protection: `gate` and
+Require exactly three checks in branch protection: `gate`, `ci / result` and
 `pr-title / Validate title`. `gate` runs the [gate
 action](.github/actions/gate/action.yml), which fails unless every job in its
 `needs` succeeded. Keep its `if: always()`: GitHub counts a skipped required
 check as passed, so a run cancelled before its jobs finish must still get a
-failing gate.
+failing gate. `ci / result` is the shared workflow's own verdict. It also fails
+when the caller's gate is miswritten, which that gate cannot report itself.
 Repository-local jobs (a qpdf smoke, for example) go in `ci.yml` and in the
 gate's `needs`. Every job runs on every pull request: do not add path filters,
 because the gate treats a skipped job as a failure. Keep no inline copies of the

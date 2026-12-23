@@ -1,7 +1,7 @@
 name: Gate
 description: Fail unless every job in the calling job's needs succeeded.
 
-# Use as the only step of the caller's gate job, the single required check:
+# Use as the only step of the caller's gate job, which is a required check:
 #
 #   gate:
 #     name: gate
