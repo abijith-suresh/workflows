@@ -1,4 +1,4 @@
-// Runs publish.mjs on real tarballs, with a stub npm and a stub registry.
+// Runs publish.mjs on real tarballs, with stubs for npm, gh and the registry.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -10,6 +10,7 @@ const NAME = "@owner/cli";
 const DEV = "1.2.0-dev.20261223.7";
 const HERE = "a".repeat(40);
 const EARLIER = "b".repeat(40);
+const LATER = "c".repeat(40);
 const PUBLISH = (file, tag) => `publish ${file} --tag ${tag} --access public --provenance --ignore-scripts`;
 const MOVE = `dist-tag add ${NAME}@${DEV} latest`;
 
@@ -22,7 +23,7 @@ const slsa = (commit) => ({
   },
 });
 
-function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", published = [], tarballs = [{}], attestations = [{ predicateType: "other" }, slsa(EARLIER)], status = 200, npm = 0 }) {
+function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", dev = "1.2.0-dev.20261222.6", head = HERE, published = [], tarballs = [{}], attestations = [{ predicateType: "other" }, slsa(EARLIER)], status = 200, npm = 0 }) {
   const dir = mkdtempSync(join(tmpdir(), "npm-publish-"));
   try {
     const packed = join(dir, "packed");
@@ -34,7 +35,7 @@ function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", p
       execFileSync("tar", ["-czf", join(packed, file), "-C", dir, "package"]);
     }
     const answers = {
-      "https://registry.npmjs.org/@owner%2fcli?write=true": { "dist-tags": { latest }, versions: Object.fromEntries([latest, ...published].map((key) => [key, {}])) },
+      "https://registry.npmjs.org/@owner%2fcli?write=true": { "dist-tags": { latest, dev }, versions: Object.fromEntries([latest, ...published].map((key) => [key, {}])) },
       [`https://registry.npmjs.org/-/npm/v1/attestations/@owner%2fcli@${version}`]: { attestations },
     };
     writeFileSync(
@@ -44,7 +45,8 @@ function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", p
     );
     mkdirSync(join(dir, "bin"));
     writeFileSync(join(dir, "bin/npm"), `#!/bin/sh\necho "$@" >> "$CALLS"\nexit ${npm}\n`);
-    chmodSync(join(dir, "bin/npm"), 0o755);
+    writeFileSync(join(dir, "bin/gh"), `#!/bin/sh\n[ "$*" = "api repos/owner/cli/git/ref/heads/main --jq .object.sha" ] && [ -n "${head}" ] && echo "${head}"\n`);
+    for (const command of ["npm", "gh"]) chmodSync(join(dir, "bin", command), 0o755);
     const path = (name) => join(dir, name);
     const result = spawnSync(process.execPath, ["--import", path("registry.mjs"), join(import.meta.dirname, "publish.mjs")], {
       encoding: "utf8",
@@ -59,6 +61,7 @@ function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", p
         GITHUB_OUTPUT: path("output"),
         GITHUB_STEP_SUMMARY: path("summary"),
         GITHUB_SHA: HERE,
+        GITHUB_REPOSITORY: "owner/cli",
       },
     });
     const read = (name) => (existsSync(path(name)) ? readFileSync(path(name), "utf8") : "");
@@ -74,16 +77,24 @@ function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", p
   }
 }
 
+const PUBLISHED = "published=true\n";
+const FOLLOW = { follow: "true", latest: "1.2.0-dev.20261222.6" };
+const stable = { version: "1.2.0", tag: "latest" };
 for (const [name, options, calls, output = ""] of [
-  ["a dev build is published under dev only", {}, [PUBLISH("cli.tgz", "dev")]],
-  ["latest follows a dev build while it is a prerelease", { follow: "true", latest: "1.2.0-dev.20261222.6" }, [PUBLISH("cli.tgz", "dev"), MOVE]],
-  ["latest never leaves a stable version for a dev build", { follow: "true" }, [PUBLISH("cli.tgz", "dev")]],
-  ["a rerun finishes a missing move of latest", { follow: "true", latest: "1.2.0-dev.20261222.6", published: [DEV] }, [MOVE]],
-  ["a rerun with nothing left does nothing", { follow: "true", latest: DEV }, []],
-  ["a stable release is published under latest", { version: "1.10.0", tag: "latest", latest: "1.9.0" }, [PUBLISH("cli.tgz", "latest")], `commit=${HERE}\n`],
-  ["a first stable release follows dev builds", { version: "1.2.0", tag: "latest", latest: DEV }, [PUBLISH("cli.tgz", "latest")], `commit=${HERE}\n`],
-  ["a published release keeps the commit it was built from", { version: "1.2.0", tag: "latest", published: ["1.2.0"] }, [], `commit=${EARLIER}\n`],
-  ["an older published release can still be finished", { version: "1.2.0", tag: "latest", latest: "1.3.0", published: ["1.2.0"] }, [], `commit=${EARLIER}\n`],
+  ["a dev build is published under dev only", {}, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
+  ["latest follows a dev build while it is a prerelease", FOLLOW, [PUBLISH("cli.tgz", "dev"), MOVE], PUBLISHED],
+  ["latest never leaves a stable version for a dev build", { follow: "true" }, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
+  ["a dev build after a larger bump was taken back", { dev: "2.0.0-dev.20261223.6" }, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
+  ["a dev build on a later day with a lower run number", { dev: "1.2.0-dev.20261222.90" }, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
+  ["a dev build after one with another kind of version", { dev: "0.0.0-dev.20261130192814" }, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
+  ["a first dev build", { dev: null }, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
+  ["a rerun finishes a missing move of latest", { ...FOLLOW, dev: DEV, published: [DEV] }, [MOVE]],
+  ["a rerun with nothing left publishes nothing", { follow: "true", latest: DEV, dev: DEV }, []],
+  ["a stable release is published under latest", { version: "1.10.0", tag: "latest", latest: "1.9.0" }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
+  ["a first stable release follows dev builds", { ...stable, latest: DEV, dev: DEV }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
+  ["a published release keeps the commit it was built from", { ...stable, published: ["1.2.0"] }, [], `commit=${EARLIER}\n`],
+  ["a published release can be finished after main moved on", { ...stable, latest: "1.3.0", published: ["1.2.0"], head: LATER }, [], `commit=${EARLIER}\n`],
+  ["settings that the command line overrides", { tarballs: [{ publishConfig: { access: "restricted", provenance: false, tag: "latest" } }] }, [PUBLISH("cli.tgz", "dev")], PUBLISHED],
 ]) {
   test(name, () => {
     const result = run(options);
@@ -94,7 +105,25 @@ for (const [name, options, calls, output = ""] of [
   });
 }
 
-const stable = { version: "1.2.0", tag: "latest" };
+for (const [name, options, reason] of [
+  ["a dev build when main has moved on", { head: LATER }, `main has moved on to ${LATER}`],
+  ["a published dev build when main has moved on", { ...FOLLOW, dev: DEV, published: [DEV], head: LATER }, `main has moved on to ${LATER}`],
+  ["a stable release when main has moved on", { ...stable, head: LATER }, `main has moved on to ${LATER}`],
+  ["run 7 after run 8", { ...FOLLOW, dev: "1.2.0-dev.20261223.8" }, "npm already has the newer 1.2.0-dev.20261223.8"],
+  ["run 7 after run 10", { ...FOLLOW, dev: "1.2.0-dev.20261223.10" }, "npm already has the newer 1.2.0-dev.20261223.10"],
+  ["a rerun of run 7 after run 8", { ...FOLLOW, dev: "1.2.0-dev.20261223.8", published: [DEV] }, "npm already has the newer"],
+  ["run 7 after run 8 with a smaller bump", { ...FOLLOW, dev: "1.1.1-dev.20261223.8" }, "npm already has the newer"],
+  ["a dev build from an earlier day", { ...FOLLOW, dev: "1.2.0-dev.20261224.1" }, "npm already has the newer"],
+]) {
+  test(`does nothing for ${name}`, () => {
+    const result = run(options);
+    assert.ok(result.ok, result.log);
+    assert.ok(result.log.includes(reason), result.log);
+    assert.deepEqual(result.calls, []);
+    assert.equal(result.output + result.summary, "");
+  });
+}
+
 for (const [name, options, message] of [
   ["version 0.0.0", { version: "0.0.0", tag: "latest" }, "refusing to publish version '0.0.0'"],
   ["a dev version under latest", { tag: "latest" }, "under the tag 'latest'"],
@@ -106,10 +135,16 @@ for (const [name, options, message] of [
   ["another package", { tarballs: [{ name: "@owner/other" }] }, "the tarball holds @owner/other@"],
   ["an old tarball with a new name", { tarballs: [{ version: "1.1.0", file: `owner-cli-${DEV}.tgz` }] }, "the tarball holds @owner/cli@1.1.0"],
   ["the source version in a stable release", { ...stable, tarballs: [{ version: "0.0.0" }] }, "the tarball holds @owner/cli@0.0.0"],
+  ["a tag in package.json", { tarballs: [{ tag: "latest" }] }, "remove tag from the package.json of @owner/cli"],
+  ["an empty tag in package.json", { tarballs: [{ tag: "" }] }, "remove tag from"],
+  ["a registry in publishConfig", { tarballs: [{ publishConfig: { registry: "https://example.invalid" } }] }, "remove registry from"],
+  ["a scoped registry in publishConfig", { tarballs: [{ publishConfig: { access: "public", "@owner:registry": "https://example.invalid" } }] }, "remove @owner:registry from"],
   ["two tarballs", { tarballs: [{}, { file: "other.tgz" }] }, "expected one tarball, found 2"],
   ["no tarball", { tarballs: [] }, "expected one tarball, found 0"],
   ["a stable version older than latest", { version: "1.9.0", tag: "latest", latest: "1.10.0" }, "1.9.0 is older than the current latest, 1.10.0"],
   ["an npm registry that is down", { status: 503 }, "npm answered 503"],
+  ["an unknown head of main", { head: "" }, "Command failed: gh api"],
+  ["an unknown head of main, stable", { ...stable, head: "" }, "Command failed: gh api"],
   ["a published release without provenance", { ...stable, published: ["1.2.0"], attestations: [] }, "npm publish"],
   ["a published release with an odd commit", { ...stable, published: ["1.2.0"], attestations: [slsa("main")] }, "no commit in the provenance"],
 ]) {
@@ -123,7 +158,7 @@ for (const [name, options, message] of [
 }
 
 test("a failed publish stops everything after it", () => {
-  for (const options of [{ follow: "true", latest: "1.2.0-dev.20261222.6" }, stable]) {
+  for (const options of [FOLLOW, stable]) {
     const result = run({ ...options, npm: 1 });
     assert.ok(!result.ok);
     assert.equal(result.calls.length, 1);

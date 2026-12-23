@@ -85,7 +85,10 @@ a plain `npx <package>` is not stale. The trusted publisher must then allow
 `npm dist-tag` too.
 
 A failed run is safe to run again: it skips what npm already has and finishes the
-rest. A dev build is not published once main has moved on.
+rest. Nothing new is published once main has moved on. So after merging the
+version pull request, let its run finish first: if a push with a new changeset
+overtakes it, that version is skipped, and the next version pull request releases
+its changes.
 
 `changesets-release.yml` always asks for `id-token: write`, and GitHub refuses the
 whole call when the caller does not grant it. A repository that publishes nothing

@@ -35,7 +35,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       package: ${{ steps.plan.outputs.package }}
       version: ${{ steps.plan.outputs.version }}
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+      artifact-id: ${{ steps.pack.outputs.artifact-id }}
     steps:
       - &checkout
         name: Check out caller repository
@@ -92,30 +92,15 @@ jobs:
           echo "$package@$version: $mode" >> "$GITHUB_STEP_SUMMARY"
           printf '%s\n' "mode=$mode" "package=$package" "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Stamp, verify, pack and check the package
+      # $/ is this repository at the commit of this file, not the caller.
+      - name: Check and upload the package
+        id: pack
         if: steps.plan.outputs.mode != 'none'
-        shell: bash
-        env:
-          PACKAGE: ${{ steps.plan.outputs.package }}
-          VERSION: ${{ steps.plan.outputs.version }}
-        run: |
-          npm pkg set version="$VERSION" --workspace "$PACKAGE"
-          npm run verify
-          npm run build
-          mkdir -p "$RUNNER_TEMP/npm-package"
-          file="$(npm pack --silent --ignore-scripts --workspace "$PACKAGE" --pack-destination "$RUNNER_TEMP/npm-package")"
-          npm run pack:check -- --tarball "$RUNNER_TEMP/npm-package/$file"
-
-      - name: Upload the checked tarball and the release notes
-        id: upload
-        if: steps.plan.outputs.mode == 'publish'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: $/.github/actions/npm-pack
         with:
-          name: release-package
-          path: ${{ runner.temp }}/npm-package
-          if-no-files-found: error
-          overwrite: true
-          retention-days: 7
+          package: ${{ steps.plan.outputs.package }}
+          version: ${{ steps.plan.outputs.version }}
+          artifact: release-package
 
   # Runs project code with a token that can write to the repository, so it cannot
   # reach npm.
@@ -164,11 +149,11 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
+      contents: read
       id-token: write
     outputs:
       commit: ${{ steps.publish.outputs.commit }}
     steps:
-      # $/ is this repository at the commit of this file, not the caller.
       - name: Publish the tarball
         id: publish
         uses: $/.github/actions/npm-publish
@@ -181,6 +166,8 @@ jobs:
   github-release:
     name: github-release
     needs: [check, npm]
+    # Empty when this version is not on npm, because main had moved on.
+    if: needs.npm.outputs.commit != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -199,11 +186,17 @@ jobs:
           TAG: ${{ needs.check.outputs.package }}@${{ needs.check.outputs.version }}
           COMMIT: ${{ needs.npm.outputs.commit }}
         run: |
+          refs="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          if grep -qxF "refs/tags/$TAG" <<< "$refs"; then
+            tagged="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)"
+            if [[ "$tagged" != "$COMMIT" ]]; then
+              echo "::error::The tag $TAG is on $tagged, but npm has the package from $COMMIT."
+              exit 1
+            fi
+          else
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+          fi
           if gh release view "$TAG" > /dev/null; then
             exit 0
-          fi
-          refs="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')"
-          if ! grep -qxF "refs/tags/$TAG" <<< "$refs"; then
-            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
           fi
           gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md

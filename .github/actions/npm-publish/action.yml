@@ -20,8 +20,11 @@ inputs:
     description: Also move latest to this dev build while latest is not a stable version
     default: "false"
 outputs:
+  published:
+    description: true when this run published the version, empty when npm already had it or nothing was done
+    value: ${{ steps.publish.outputs.published }}
   commit:
-    description: Commit that the version on npm was built from (only for latest)
+    description: Commit that the version on npm was built from, for latest; empty when it is not on npm
     value: ${{ steps.publish.outputs.commit }}
 
 runs:
@@ -44,6 +47,7 @@ runs:
       id: publish
       shell: bash
       env:
+        GH_TOKEN: ${{ github.token }}
         DIRECTORY: ${{ runner.temp }}/npm-publish
         PACKAGE: ${{ inputs.package }}
         VERSION: ${{ inputs.version }}

@@ -13,7 +13,9 @@ from steps import ROOT, StepCase, find, load
 DEV = load("dev-build.yml")
 RELEASE = load("changesets-release.yml")
 WORKFLOWS = {"dev-build.yml": DEV, "changesets-release.yml": RELEASE}
-PACK = "Stamp, verify, pack and check the package"
+PACK = "Check and upload the package"
+PUBLISH = "Publish the tarball"
+ACTIONS = {name: yaml.safe_load((ROOT / f".github/actions/{name}/action.yml").read_text()) for name in ["npm-pack", "npm-publish"]}
 # Answers `npm query` and `changeset status` from files, and logs the rest.
 NPM = """#!/bin/bash
 echo "$*" >> npm.log
@@ -143,55 +145,67 @@ class ReleasePlan(PublishCase):
 
 
 class Pack(PublishCase):
-    jobs = DEV["jobs"]
-    ENV = {"PACKAGE": "@owner/cli", "VERSION": "1.2.0-dev.20261223.52"}
+    jobs = {"npm-pack": ACTIONS["npm-pack"]["runs"]}
+    VERSION = "1.2.0-dev.20261223.52"
+    SCRIPTS = {"verify": "true", "build": "true", "pack:check": "true"}
 
-    def test_both_workflows_pack_the_same_way(self):
-        ours, theirs = (find(workflow["jobs"], job, PACK) for workflow, job in [(DEV, "build"), (RELEASE, "check")])
-        self.assertEqual({**ours, "if": None}, {**theirs, "if": None})
+    def pack(self, scripts=SCRIPTS, fail=""):
+        self.write("package.json", {"private": True, "workspaces": ["apps/*"], "scripts": scripts})
+        env = {"PACKAGE": "@owner/cli", "VERSION": self.VERSION, "DIRECTORY": str(self.dir / "packed"), "FAIL": fail}
+        return self.step("npm-pack", "Stamp, verify, pack and check the package", GITHUB_ACTION_PATH=str(ROOT / ".github/actions/npm-pack"), **env)
 
     def test_the_version_comes_first_and_the_packed_file_is_checked(self):
         self.prepare()
-        self.check(self.step("build", PACK, **self.ENV), None)
-        temp = self.dir / "temp/npm-package"
+        self.check(self.pack(), None)
         self.assertEqual(self.log("npm"), [
-            "pkg set version=1.2.0-dev.20261223.52 --workspace @owner/cli",
+            f"pkg set version={self.VERSION} --workspace @owner/cli",
             "run verify",
             "run build",
-            f"pack --silent --ignore-scripts --workspace @owner/cli --pack-destination {temp}",
-            f"run pack:check -- --tarball {temp}/cli.tgz",
+            f"pack --silent --ignore-scripts --workspace @owner/cli --pack-destination {self.dir}/packed",
+            f"run pack:check -- --tarball {self.dir}/packed/cli.tgz",
         ])
 
     def test_any_failing_command_stops_it(self):
         for number, command in enumerate(["pkg", "run verify", "run build", "pack", "run pack:check"], 1):
             with self.subTest(command):
                 self.prepare()
-                self.check(self.step("build", PACK, **self.ENV, FAIL=command), "")
+                self.check(self.pack(fail=command), "")
                 self.assertEqual(len(self.log("npm")), number)
+
+    def test_every_script_must_do_something(self):
+        """npm runs an empty script without an error."""
+        for name in self.SCRIPTS:
+            for script in ["", " \t\n", None, 1]:
+                with self.subTest(name=name, script=script):
+                    self.prepare()
+                    self.check(self.pack({**self.SCRIPTS, name: script}), "scripts that are not empty")
+                    self.assertEqual(self.log("npm"), [])
+        self.prepare()
+        self.check(self.pack({}), "scripts that are not empty")
 
     def test_the_real_npm_packs_the_stamped_version(self):
         self.setUp()
         scripts = {"verify": "true", "build": "cp apps/cli/package.json apps/cli/built.json", "pack:check": "node check.mjs"}
-        self.write("package.json", {"private": True, "workspaces": ["apps/*"], "scripts": scripts})
+        self.write("package.json", {"private": True, "workspaces": ["apps/*"]})
         self.write("apps/cli/package.json", {"name": "@owner/cli", "version": "0.0.0", "scripts": {"prepack": "exit 1"}})
         self.write("check.mjs", 'import { statSync } from "node:fs"; if (process.argv[2] !== "--tarball") process.exit(1); statSync(process.argv[3]);')
         subprocess.run(["npm", "install", "--offline", "--no-audit", "--no-fund"], cwd=self.dir, check=True, capture_output=True)
-        self.check(self.step("build", PACK, **self.ENV), None)
-        [tarball] = (self.dir / "temp/npm-package").iterdir()
+        self.check(self.pack(scripts), None)
+        [tarball] = (self.dir / "packed").iterdir()
         for file in ["package.json", "built.json"]:
             packed = subprocess.run(["tar", "-xzOf", tarball, f"package/{file}"], check=True, capture_output=True).stdout
-            self.assertEqual(json.loads(packed)["version"], self.ENV["VERSION"])
+            self.assertEqual(json.loads(packed)["version"], self.VERSION)
 
 
 class Head(PublishCase):
-    jobs = DEV["jobs"]
+    jobs = RELEASE["jobs"]
 
     def head(self, answer):
         self.prepare()
         self.write("bin/gh", f"#!/bin/sh\n[ \"$2\" = repos/owner/repo/git/ref/heads/main ] || exit 1\n{answer}\n", 0o755)
-        return self.step("npm", "Check that this commit is still the head of main", GITHUB_REPOSITORY="owner/repo", GITHUB_SHA="abc")
+        return self.step("version-pr", "Check that this commit is still the head of main", GITHUB_REPOSITORY="owner/repo", GITHUB_SHA="abc")
 
-    def test_only_the_head_of_main_is_published(self):
+    def test_only_the_head_of_main_updates_the_version_pull_request(self):
         for answer, error, outputs in [("echo abc", None, {"current": "true"}), ("echo def", None, {}), ("echo", None, {}), ("exit 1", "", {})]:
             with self.subTest(answer):
                 self.check(self.head(answer), error)
@@ -206,31 +220,40 @@ echo "$*" >> gh.log
 case "$1 $2" in
   'release view') [[ "$3" == "$RELEASED" ]] ;;
   *matching-refs*) printf '%s' "$REFS" ;;
+  *commits/refs/tags/*) echo "$TAGGED" ;;
 esac
 """
     TAG = "@owner/cli@1.2.0"
     VIEW = f"release view {TAG}"
     LOOKUP = f"api repos/owner/repo/git/matching-refs/tags/{TAG} --jq .[].ref"
+    RESOLVE = f"api repos/owner/repo/commits/refs/tags/{TAG} --jq .sha"
     CREATE_TAG = f"api repos/owner/repo/git/refs -f ref=refs/tags/{TAG} -f sha=abc"
     CREATE = f"release create {TAG} --verify-tag --title {TAG} --notes-file notes.md"
 
-    def release(self, released="", refs="", fail=""):
+    def release(self, released="", refs="", fail="", tagged="abc"):
         self.prepare()
         self.write("bin/gh", self.GH, 0o755)
-        return self.step("github-release", "Create the tag and the GitHub release", GH_REPO="owner/repo", TAG=self.TAG, COMMIT="abc", RELEASED=released, REFS=refs, FAIL=fail)
+        return self.step("github-release", "Create the tag and the GitHub release", GH_REPO="owner/repo", TAG=self.TAG, COMMIT="abc", RELEASED=released, REFS=refs, FAIL=fail, TAGGED=tagged)
 
     def test_creates_what_is_missing(self):
         for name, options, calls in [
-            ("everything", {}, [self.VIEW, self.LOOKUP, self.CREATE_TAG, self.CREATE]),
-            ("a longer tag is another tag", {"refs": f"refs/tags/{self.TAG}0\n"}, [self.VIEW, self.LOOKUP, self.CREATE_TAG, self.CREATE]),
-            ("only the release", {"refs": f"refs/tags/{self.TAG}\nrefs/tags/{self.TAG}0\n"}, [self.VIEW, self.LOOKUP, self.CREATE]),
-            ("nothing", {"released": self.TAG}, [self.VIEW]),
+            ("everything", {}, [self.LOOKUP, self.CREATE_TAG, self.VIEW, self.CREATE]),
+            ("a longer tag is another tag", {"refs": f"refs/tags/{self.TAG}0\n"}, [self.LOOKUP, self.CREATE_TAG, self.VIEW, self.CREATE]),
+            ("only the release", {"refs": f"refs/tags/{self.TAG}\nrefs/tags/{self.TAG}0\n"}, [self.LOOKUP, self.RESOLVE, self.VIEW, self.CREATE]),
+            ("nothing", {"refs": f"refs/tags/{self.TAG}\n", "released": self.TAG}, [self.LOOKUP, self.RESOLVE, self.VIEW]),
         ]:
             with self.subTest(name):
                 self.check(self.release(**options), None)
                 self.assertEqual(self.log("gh"), calls)
 
+    def test_a_tag_on_another_commit_fails(self):
+        for released in ["", self.TAG]:
+            with self.subTest(released):
+                self.check(self.release(released, f"refs/tags/{self.TAG}", tagged="def"), "is on def, but npm has the package from abc")
+                self.assertEqual(self.log("gh"), [self.LOOKUP, self.RESOLVE])
+
     def test_a_failing_command_fails_the_job(self):
+        self.check(self.release(refs=f"refs/tags/{self.TAG}", fail=" ".join(self.RESOLVE.split()[:2])), "")
         for fail in [self.LOOKUP, self.CREATE_TAG, self.CREATE]:
             with self.subTest(fail):
                 self.check(self.release(fail=" ".join(fail.split()[:2])), "")
@@ -238,8 +261,6 @@ esac
 
 
 class Wiring(unittest.TestCase):
-    PUBLISHERS = [(DEV, "build", "dev", "Upload the checked tarball"), (RELEASE, "check", "latest", "Upload the checked tarball and the release notes")]
-
     def test_permissions(self):
         self.assertEqual({job: item["permissions"] for job, item in DEV["jobs"].items()}, {
             "build": {"contents": "read"},
@@ -249,7 +270,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual({job: item["permissions"] for job, item in RELEASE["jobs"].items()}, {
             "check": {"contents": "read"},
             "version-pr": {"contents": "write", "pull-requests": "write"},
-            "npm": {"id-token": "write"},
+            "npm": {"contents": "read", "id-token": "write"},
             "github-release": {"contents": "write"},
         })
 
@@ -266,26 +287,51 @@ class Wiring(unittest.TestCase):
         self.assertEqual(DEV["jobs"]["npm"]["if"], "needs.build.outputs.version != '' && vars.NPM_PUBLISH_DEV == 'true'")
         self.assertEqual(RELEASE["jobs"]["npm"]["if"], "needs.check.outputs.mode == 'publish'")
         self.assertEqual(RELEASE["jobs"]["version-pr"]["if"], "needs.check.outputs.mode == 'version'")
-        self.assertEqual((RELEASE["jobs"]["github-release"]["needs"], RELEASE["jobs"]["github-release"].get("if")), (["check", "npm"], None))
-        for workflow, source, tag, upload in self.PUBLISHERS:
-            with self.subTest(tag):
-                self.assertEqual(workflow["jobs"]["npm"]["needs"], [source])
-                steps = workflow["jobs"][source]["steps"]
-                self.assertEqual([step.get("name") for step in steps[-2:]], [PACK, upload])
-                self.assertEqual(steps[-1]["with"]["path"], "${{ runner.temp }}/npm-package")
-                self.assertEqual(steps[-1]["with"]["retention-days"], 7)
-                step = find(workflow["jobs"], "npm", "Publish the tarball")
-                self.assertEqual(step["uses"], "$/.github/actions/npm-publish")
-                expected = {name: "${{ needs.%s.outputs.%s }}" % (source, name) for name in ["artifact-id", "package", "version"]}
-                self.assertEqual({**step["with"], **expected, "tag": tag}, step["with"])
-        for workflow, job in [(DEV, "npm"), (RELEASE, "version-pr")]:
-            head, last = workflow["jobs"][job]["steps"][-2:]
-            self.assertEqual(head, DEV["jobs"]["npm"]["steps"][0])
-            self.assertEqual(last["if"], "steps.head.outputs.current == 'true'")
-        self.assertEqual(DEV["jobs"]["npm"]["outputs"], {"built": "${{ steps.publish.outcome == 'success' }}"})
+        self.assertEqual(RELEASE["jobs"]["github-release"]["if"], "needs.npm.outputs.commit != ''")
+        self.assertEqual(RELEASE["jobs"]["github-release"]["needs"], ["check", "npm"])
         text = "".join((ROOT / ".github/workflows" / name).read_text() for name in WORKFLOWS)
         self.assertNotIn("continue-on-error", text)
         self.assertEqual(re.findall(r"\b(?:always|failure|cancelled|success)\(\)", text), ["cancelled()"])
+
+    def test_the_published_tarball_is_the_one_that_was_checked(self):
+        """Follows artifact, package and version from the plan to npm."""
+        for workflow, source, condition, artifact, tag, extra in [
+            (DEV, "build", "steps.plan.outputs.version != ''", "dev-package", "dev", {"latest-follows-dev": "${{ inputs.latest-follows-dev }}"}),
+            (RELEASE, "check", "steps.plan.outputs.mode != 'none'", "release-package", "latest", {}),
+        ]:
+            with self.subTest(tag):
+                planned = {name: "${{ steps.plan.outputs.%s }}" % name for name in ["package", "version"]}
+                job = workflow["jobs"][source]
+                self.assertEqual(job["steps"][-1], {"name": PACK, "id": "pack", "if": condition, "uses": "$/.github/actions/npm-pack", "with": {**planned, "artifact": artifact}})
+                self.assertEqual(job["steps"][-2]["id"], "plan")
+                outputs = {key: value for key, value in job["outputs"].items() if key != "mode"}
+                self.assertEqual(outputs, {**planned, "artifact-id": "${{ steps.pack.outputs.artifact-id }}"})
+                received = {name: "${{ needs.%s.outputs.%s }}" % (source, name) for name in outputs}
+                self.assertEqual(workflow["jobs"]["npm"]["needs"], [source])
+                self.assertEqual(workflow["jobs"]["npm"]["steps"], [{"name": PUBLISH, "id": "publish", "uses": "$/.github/actions/npm-publish", "with": {**received, "tag": tag, **extra}}])
+        self.assertEqual(RELEASE["jobs"]["check"]["outputs"]["mode"], "${{ steps.plan.outputs.mode }}")
+
+        check, upload = ACTIONS["npm-pack"]["runs"]["steps"]
+        self.assertEqual(set(check) | set(upload), {"name", "id", "shell", "env", "run", "uses", "with"})
+        self.assertEqual(check["env"]["DIRECTORY"], upload["with"]["path"])
+        self.assertEqual((upload["with"]["name"], upload["with"]["retention-days"]), ("${{ inputs.artifact }}", 7))
+        self.assertEqual(ACTIONS["npm-pack"]["outputs"]["artifact-id"]["value"], "${{ steps.upload.outputs.artifact-id }}")
+        download, _, publish = ACTIONS["npm-publish"]["runs"]["steps"]
+        self.assertEqual(download["with"], {"artifact-ids": "${{ inputs.artifact-id }}", "path": publish["env"]["DIRECTORY"]})
+        for step, names in [(check, ["PACKAGE", "VERSION"]), (publish, ["PACKAGE", "VERSION", "TAG", "LATEST_FOLLOWS_DEV"])]:
+            for name in names:
+                self.assertEqual(step["env"][name], "${{ inputs.%s }}" % name.lower().replace("_", "-"))
+
+    def test_only_a_real_publish_counts(self):
+        """The failure issue closes unless built is exactly false, so an empty output will not do."""
+        self.assertEqual(DEV["jobs"]["npm"]["outputs"], {"built": "${{ steps.publish.outputs.published == 'true' }}"})
+        self.assertEqual(RELEASE["jobs"]["npm"]["outputs"], {"commit": "${{ steps.publish.outputs.commit }}"})
+        for name in ["published", "commit"]:
+            self.assertEqual(ACTIONS["npm-publish"]["outputs"][name]["value"], "${{ steps.publish.outputs.%s }}" % name)
+
+    def test_the_version_pull_request_only_follows_main(self):
+        head, update = RELEASE["jobs"]["version-pr"]["steps"][-2:]
+        self.assertEqual((head["id"], update["if"]), ("head", "steps.head.outputs.current == 'true'"))
 
     def test_only_main_publishes(self):
         main = "github.ref == 'refs/heads/main' && !github.event.repository.fork"
@@ -293,10 +339,9 @@ class Wiring(unittest.TestCase):
         self.assertEqual(RELEASE["jobs"]["check"]["if"], f"github.event_name == 'push' && {main}")
 
     def test_the_npm_jobs_run_nothing_from_the_project(self):
-        action = yaml.safe_load((ROOT / ".github/actions/npm-publish/action.yml").read_text())
-        steps = [step for workflow in WORKFLOWS.values() for step in workflow["jobs"]["npm"]["steps"]] + action["runs"]["steps"]
+        steps = [step for workflow in WORKFLOWS.values() for step in workflow["jobs"]["npm"]["steps"]] + ACTIONS["npm-publish"]["runs"]["steps"]
         self.assertEqual({re.sub("@.*", "", step["uses"]) for step in steps if "uses" in step}, {"$/.github/actions/npm-publish", "actions/download-artifact", "actions/setup-node"})
-        self.assertEqual([step["name"] for step in steps if "run" in step], ["Check that this commit is still the head of main", "Publish to npm"])
+        self.assertEqual([step["run"] for step in steps if "run" in step], ['node "$GITHUB_ACTION_PATH/publish.mjs"'])
 
     def test_publishes_wait_for_each_other(self):
         queue = {"queue": "max", "cancel-in-progress": False}

@@ -1,0 +1,41 @@
+name: npm pack
+description: Stamp, verify, pack and check the caller's npm package, then upload that tarball.
+
+# Used by dev-build.yml and changesets-release.yml, in a read-only job that has
+# installed the project. Files already in npm-package in the runner's temporary
+# folder are uploaded too.
+inputs:
+  package:
+    description: Name of the npm workspace
+    required: true
+  version:
+    description: Version to stamp
+    required: true
+  artifact:
+    description: Name of the artifact
+    required: true
+outputs:
+  artifact-id:
+    description: ID of the artifact, for npm-publish
+    value: ${{ steps.upload.outputs.artifact-id }}
+
+runs:
+  using: composite
+  steps:
+    - name: Stamp, verify, pack and check the package
+      shell: bash
+      env:
+        PACKAGE: ${{ inputs.package }}
+        VERSION: ${{ inputs.version }}
+        DIRECTORY: ${{ runner.temp }}/npm-package
+      run: bash "$GITHUB_ACTION_PATH/pack.sh"
+
+    - name: Upload the checked tarball
+      id: upload
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact }}
+        path: ${{ runner.temp }}/npm-package
+        if-no-files-found: error
+        overwrite: true
+        retention-days: 7
