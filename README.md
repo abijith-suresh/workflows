@@ -109,8 +109,8 @@ review. CI also fails when the caller's `gate` does not need every other job in
 its file, or can be skipped.
 
 When a browser job leaves results, passed or failed, they upload as
-`browser-results-<job>`. The last inner job, `result`, fails unless every other job succeeded or was skipped because its
-setting is off.
+`browser-results-<job>`. The last inner job, `result`, fails unless every other
+job succeeded or was skipped because its setting is off.
 
 ## New kind of project
 
