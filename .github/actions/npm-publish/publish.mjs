@@ -64,8 +64,8 @@ function superseded(alreadyThere, tags) {
   // Other pull requests may merge while the checks run, so only the package counts.
   const main = JSON.parse(github(`contents/${LOCATION}/package.json?ref=refs/heads/main`, "-H", "Accept: application/vnd.github.raw+json"));
   if (typeof main.version !== "string") throw new Error(`no version in ${LOCATION}/package.json on main`);
-  if (main.name === PACKAGE && main.version === VERSION && main.private !== true) return undefined;
-  const found = `main has ${main.private === true ? "the private " : ""}${main.name}@${main.version} now`;
+  if (main.name === PACKAGE && main.version === VERSION && !main.private) return undefined;
+  const found = `main has ${main.private ? "the private " : ""}${main.name}@${main.version} now`;
   if (GITHUB_RUN_ATTEMPT !== "1") {
     throw new Error(`not published: ${found}. If an earlier attempt did publish ${VERSION}, run this again once npm shows it`);
   }

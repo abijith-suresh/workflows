@@ -127,6 +127,7 @@ for (const [name, options, reason] of [
   ["a stable release when main has a newer one", { ...stable, head: LATER, onMain: { version: "1.3.0" } }, `main has ${NAME}@1.3.0 now`],
   ["a stable release when main has another package there", { ...stable, onMain: { name: "@owner/other" } }, "main has @owner/other@1.2.0 now"],
   ["a stable release when the package is private on main", { ...stable, onMain: { private: true } }, `main has the private ${NAME}@1.2.0 now`],
+  ["a stable release when the package is private on main, as npm pkg set writes it", { ...stable, onMain: { private: "true" } }, `main has the private ${NAME}@1.2.0 now`],
   ["run 7 after run 8", { ...FOLLOW, dev: "1.2.0-dev.20261223.8" }, "npm already has the newer 1.2.0-dev.20261223.8"],
   ["run 7 after run 10", { ...FOLLOW, dev: "1.2.0-dev.20261223.10" }, "npm already has the newer 1.2.0-dev.20261223.10"],
   ["a rerun of run 7 after run 8", { ...FOLLOW, dev: "1.2.0-dev.20261223.8", published: [DEV] }, "npm already has the newer"],
