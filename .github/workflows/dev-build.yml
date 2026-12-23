@@ -1,0 +1,120 @@
+name: Dev build
+
+# Publishes <next version>-dev.<commit date>.<run number> under the npm tag dev when
+# a changeset is pending, and tracks failures in one issue.
+#
+# Callers need a root mise.toml that pins Node and npm, a package-lock.json, exactly
+# one public npm workspace, and the root scripts verify, build and pack:check from
+# ci.yml. Dependencies install without their install scripts here.
+#
+# Set the repository variable NPM_PUBLISH_DEV to true to publish; without it the
+# build is only checked. npm trusts the name of the CALLER's file, so do not rename
+# it or give its job an environment. The caller grants id-token: write.
+on:
+  workflow_call:
+    inputs:
+      latest-follows-dev:
+        description: Also move latest to each dev build, only while the package's version on main is 0.0.0, so never released
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      package: ${{ steps.plan.outputs.package }}
+      version: ${{ steps.plan.outputs.version }}
+      source-version: ${{ steps.plan.outputs.source-version }}
+      artifact-id: ${{ steps.pack.outputs.artifact-id }}
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools from mise.toml
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Choose the dev version
+        id: plan
+        shell: bash
+        run: |
+          workspace="$(npm query .workspace | jq -ec 'map(select(.private != true)) | if length == 1 then .[0] else error("expected one public workspace") end')"
+          package="$(jq -er .name <<< "$workspace")"
+          source="$(jq -er .version <<< "$workspace")"
+          npm exec -- changeset status --output "$RUNNER_TEMP/status.json"
+          next="$(jq -er --arg name "$package" '[.releases[] | select(.name == $name and .type != "none") | .newVersion] | first // ""' "$RUNNER_TEMP/status.json")"
+          if [[ -z "$next" ]]; then
+            echo "No pending changeset for \`$package\`, so no dev build." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The commit date, not today's, so that a rerun gets the same version.
+          date="$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d)"
+          printf '%s\n' "package=$package" "version=$next-dev.$date.$GITHUB_RUN_NUMBER" "source-version=$source" >> "$GITHUB_OUTPUT"
+
+      # $/ is this repository at the commit of this file, not the caller.
+      - name: Check and upload the package
+        id: pack
+        if: steps.plan.outputs.version != ''
+        uses: $/.github/actions/npm-pack
+        with:
+          package: ${{ steps.plan.outputs.package }}
+          version: ${{ steps.plan.outputs.version }}
+          artifact: dev-package
+
+  npm:
+    name: npm
+    needs: [build]
+    if: needs.build.outputs.version != '' && vars.NPM_PUBLISH_DEV == 'true'
+    # Shared with changesets-release.yml. A queue, because a newer build may be the
+    # one that waits.
+    concurrency:
+      group: npm-publish
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      built: ${{ steps.publish.outputs.published == 'true' }}
+    steps:
+      - name: Publish the tarball
+        id: publish
+        uses: $/.github/actions/npm-publish
+        with:
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          package: ${{ needs.build.outputs.package }}
+          version: ${{ needs.build.outputs.version }}
+          tag: dev
+          # Not from npm, which may not show a first stable release yet.
+          latest-follows-dev: ${{ inputs.latest-follows-dev && needs.build.outputs.source-version == '0.0.0' }}
+
+  failure-issue:
+    name: failure-issue
+    if: ${{ !cancelled() }}
+    needs: [build, npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open, update or close the failure issue
+        uses: $/.github/actions/failure-issue
+        with:
+          needs: ${{ toJSON(needs) }}
+          built: ${{ needs.npm.outputs.built }}

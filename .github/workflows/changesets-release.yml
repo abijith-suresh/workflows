@@ -1,0 +1,205 @@
+name: Changesets release
+
+# Keeps the version pull request up to date while changesets are pending. Once it is
+# merged, publishes the one public npm workspace under latest, then creates the tag
+# and GitHub release <package>@<version>.
+#
+# Callers need what dev-build.yml needs, and the root script version:packages, which
+# runs `changeset version` and updates the lockfile. npm trusts the name of the
+# CALLER's file, so do not rename it or give its job an environment. The caller
+# grants id-token: write, even while there is nothing to publish.
+on:
+  workflow_call:
+    secrets:
+      RELEASE_TOKEN:
+        description: Fine-grained token with contents and pull request write access; without it, CI does not start on the version pull request
+        required: false
+
+permissions: {}
+
+# One push at a time, in order.
+concurrency:
+  group: changesets-release
+  queue: max
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: check
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      mode: ${{ steps.plan.outputs.mode }}
+      package: ${{ steps.plan.outputs.package }}
+      version: ${{ steps.plan.outputs.version }}
+      location: ${{ steps.plan.outputs.location }}
+      artifact-id: ${{ steps.pack.outputs.artifact-id }}
+    steps:
+      - &checkout
+        name: Check out caller repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # changeset version looks up the commit of each changeset.
+          fetch-depth: 0
+          persist-credentials: false
+
+      - &tools
+        name: Install tools from mise.toml
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+
+      - &install
+        name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Choose between version pull request, release and nothing
+        id: plan
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          workspace="$(npm query .workspace | jq -ec 'map(select(.private != true)) | if length == 1 then .[0] else error("expected one public workspace") end')"
+          package="$(jq -er .name <<< "$workspace")"
+          version="$(jq -er .version <<< "$workspace")"
+          location="$(jq -er .location <<< "$workspace")"
+          npm exec -- changeset status --output "$RUNNER_TEMP/status.json"
+          changesets="$(jq '.changesets | length' "$RUNNER_TEMP/status.json")"
+          # -e also fails on an empty file, which would otherwise read as no changesets.
+          releases="$(jq -e '[.changesets[].releases[]] | length' "$RUNNER_TEMP/status.json")"
+
+          if (( releases > 0 )); then
+            mode=version
+          elif (( changesets > 0 )); then
+            mode=none # Only empty changesets.
+          elif [[ "$version" == 0.0.0 ]]; then
+            mode=none # Never versioned.
+          elif gh release view "$package@$version" --repo "$GITHUB_REPOSITORY" > /dev/null; then
+            mode=none # The GitHub release comes last, so all of it is done.
+          else
+            # Also when that lookup failed: the later jobs skip what is already there.
+            mode=publish
+            mkdir "$RUNNER_TEMP/npm-package"
+            notes="$RUNNER_TEMP/npm-package/notes.md"
+            awk -v heading="## $version" '/^## / { found = $0 == heading; next } found' \
+              "$location/CHANGELOG.md" > "$notes"
+            if ! grep -q '[^[:space:]]' "$notes"; then
+              echo "::error::CHANGELOG.md has no entry for $version, so changeset version did not make it."
+              exit 1
+            fi
+          fi
+          echo "$package@$version: $mode" >> "$GITHUB_STEP_SUMMARY"
+          printf '%s\n' "mode=$mode" "package=$package" "version=$version" "location=$location" >> "$GITHUB_OUTPUT"
+
+      # $/ is this repository at the commit of this file, not the caller.
+      - name: Check and upload the package
+        id: pack
+        if: steps.plan.outputs.mode != 'none'
+        uses: $/.github/actions/npm-pack
+        with:
+          package: ${{ steps.plan.outputs.package }}
+          version: ${{ steps.plan.outputs.version }}
+          artifact: release-package
+
+  # Runs project code with a token that can write to the repository, so it cannot
+  # reach npm.
+  version-pr:
+    name: version-pr
+    needs: [check]
+    if: needs.check.outputs.mode == 'version'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - *checkout
+      - *tools
+      - *install
+      - name: Check that this commit is still the head of main
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing to do: main has moved on to $head, and the run for that commit takes over."
+          fi
+
+      - name: Create or update the version pull request
+        if: steps.head.outputs.current == 'true'
+        uses: changesets/action/version@ae32849d5ba541f9ae29e40e22a623bc13562f51 # v2.1.2
+        with:
+          github-token: ${{ secrets.RELEASE_TOKEN || github.token }}
+          script: npm run version:packages
+          commit-message: "chore(release): version packages"
+          pr-title: "chore(release): version packages"
+
+  npm:
+    name: npm
+    needs: [check]
+    if: needs.check.outputs.mode == 'publish'
+    concurrency:
+      group: npm-publish
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      commit: ${{ steps.publish.outputs.commit }}
+    steps:
+      - name: Publish the tarball
+        id: publish
+        uses: $/.github/actions/npm-publish
+        with:
+          artifact-id: ${{ needs.check.outputs.artifact-id }}
+          package: ${{ needs.check.outputs.package }}
+          version: ${{ needs.check.outputs.version }}
+          location: ${{ needs.check.outputs.location }}
+          tag: latest
+
+  github-release:
+    name: github-release
+    needs: [check, npm]
+    # Empty when this version is not on npm, because main has another one by now.
+    if: needs.npm.outputs.commit != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Download the release notes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.check.outputs.artifact-id }}
+
+      - name: Create the tag and the GitHub release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.check.outputs.package }}@${{ needs.check.outputs.version }}
+          COMMIT: ${{ needs.npm.outputs.commit }}
+        run: |
+          refs="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" --jq '.[].ref')"
+          if grep -qxF "refs/tags/$TAG" <<< "$refs"; then
+            tagged="$(gh api "repos/$GH_REPO/commits/refs/tags/$TAG" --jq .sha)"
+            if [[ "$tagged" != "$COMMIT" ]]; then
+              echo "::error::The tag $TAG is on $tagged, but npm has the package from $COMMIT."
+              exit 1
+            fi
+          else
+            gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$TAG" -f sha="$COMMIT" > /dev/null
+          fi
+          if gh release view "$TAG" > /dev/null; then
+            exit 0
+          fi
+          gh release create "$TAG" --verify-tag --title "$TAG" --notes-file notes.md

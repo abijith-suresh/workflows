@@ -1,56 +1,27 @@
 """Runs shell steps exactly as ci.yml holds them, and checks how its jobs and gates are wired."""
 
 import json
-import os
 import re
 import subprocess
-import sys
-import tempfile
 import unittest
-from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parents[2]
-JOBS = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text())["jobs"]
+from steps import ROOT, StepCase, find, load
+
+JOBS = load("ci.yml")["jobs"]
 OFF = {"BROWSER_JOBS": "0", "TEST_WINDOWS": "false", "TEST_MACOS": "false", "NPM_PACKAGE": "false", "CHANGESETS": "false"}
 CLI = {"BROWSER_JOBS": "4", "TEST_WINDOWS": "true", "TEST_MACOS": "true", "NPM_PACKAGE": "true", "CHANGESETS": "true"}
 BAD_BROWSER_JOBS = ["-1", "5", "1.5", ""]
 TEMPLATE = (ROOT / "templates/.github/workflows/ci.yml").read_text()
-SHELLS = {None: ["bash", "-e"], "bash": ["bash", "--noprofile", "--norc", "-eo", "pipefail"], "python": [sys.executable]}
 
 
 def step(job, name):
-    return next(item for item in JOBS[job]["steps"] if item.get("name") == name)
+    return find(JOBS, job, name)
 
 
-class Case(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.dir = Path(temp.name)
-
-    def write(self, path, content, mode=0o644):
-        file = self.dir / path
-        file.parent.mkdir(parents=True, exist_ok=True)
-        file.write_text(content if isinstance(content, str) else json.dumps(content))
-        file.chmod(mode)
-
-    def run_step(self, job, name, env):
-        """Run it the way GitHub does. Files in bin/ stand in for real commands."""
-        item = step(job, name)
-        self.write("temp/step", item["run"])
-        env = {**os.environ, "PATH": f"{self.dir}/bin:{os.environ['PATH']}", **env}
-        return subprocess.run([*SHELLS[item.get("shell")], self.dir / "temp/step"], cwd=self.dir, env=env, text=True, capture_output=True)
-
-    def check(self, result, message):
-        """Expect success for None, else a failure that says `message`."""
-        output = result.stdout + result.stderr
-        if message is None:
-            self.assertEqual(result.returncode, 0, output)
-        else:
-            self.assertNotEqual(result.returncode, 0, output)
-            self.assertIn(message, output)
+class Case(StepCase):
+    jobs = JOBS
 
 
 class Settings(Case):
@@ -226,6 +197,7 @@ class Browser(Case):
     def test_the_matrix_has_every_shard(self):
         matrix = JOBS["browser"]["strategy"]["matrix"]["job"]
         lists = re.fullmatch(r"\$\{\{ fromJSON\('(.*)'\)\[inputs\.browser-jobs\] \}\}", matrix)
+        self.assertEqual(JOBS["browser"]["name"], "browser")
         self.assertEqual(json.loads(lists[1])[1:], [list(range(1, jobs + 1)) for jobs in range(1, 5)])
         self.assertEqual(step("browser", "Run browser tests")["env"], {"JOB": "${{ matrix.job }}", "JOBS": "${{ inputs.browser-jobs }}"})
 
