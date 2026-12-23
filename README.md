@@ -105,10 +105,11 @@ Callers differ only in their settings:
 
 A setting and its script must come and go together: CI fails when only one of
 them is there. A pull request that removes both passes, so look for that in
-review.
+review. CI also fails when the caller's `gate` does not need every other job in
+its file, or can be skipped.
 
-Browser results upload as `browser-results-<job>` on every run. The last inner
-job, `result`, fails unless every other job succeeded or was skipped because its
+When a browser job leaves results, passed or failed, they upload as
+`browser-results-<job>`. The last inner job, `result`, fails unless every other job succeeded or was skipped because its
 setting is off.
 
 ## New kind of project

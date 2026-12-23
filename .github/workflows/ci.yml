@@ -12,6 +12,7 @@ name: CI
 #   pack:check     with npm-package: packs the CLI, installs it and checks it;
 #                  --tarball <absolute path> checks that file instead
 # A setting without its script fails, and so does a script without its setting.
+# So does a caller whose gate job does not need every other job in its file.
 #
 # Browsers are remote: the Playwright test runner connects by itself, other
 # scripts connect to PW_TEST_CONNECT_WS_ENDPOINT instead of calling launch(), and
@@ -57,37 +58,65 @@ jobs:
           persist-credentials: false
 
       - name: Check settings against the repository
+        # Python, because a failing command in a shell condition reads as "no".
+        shell: python
         env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
           BROWSER_JOBS: ${{ inputs.browser-jobs }}
           TEST_WINDOWS: ${{ inputs.test-windows }}
           TEST_MACOS: ${{ inputs.test-macos }}
           NPM_PACKAGE: ${{ inputs.npm-package }}
           CHANGESETS: ${{ inputs.changesets }}
         run: |
-          if [[ ! "$BROWSER_JOBS" =~ ^[0-4]$ ]]; then
-            echo "::error::browser-jobs must be a whole number from 0 to 4 (found '$BROWSER_JOBS')."
-            exit 1
-          fi
-          if ! jq -e '.scripts.verify' package.json > /dev/null; then
-            echo '::error::The root package.json needs a verify script.'
-            exit 1
-          fi
+          import json
+          import os
+          import re
+          from pathlib import Path
 
-          is() { if "$@" > /dev/null; then echo true; else echo false; fi; }
-          has() { is jq -e ".scripts | has(\"$1\")" package.json; }
-          failed=0
-          expect() {
-            if [[ "$2" != "$3" ]]; then
-              echo "::error::$1 do not agree: setting $2, repository $3."
-              failed=1
-            fi
-          }
-          expect 'browser-jobs and the test:e2e script' "$(is test "$BROWSER_JOBS" != 0)" "$(has test:e2e)"
-          expect 'test-windows or test-macos and the test:platform script' \
-            "$(is grep true <<< "$TEST_WINDOWS $TEST_MACOS")" "$(has test:platform)"
-          expect 'npm-package and the pack:check script' "$NPM_PACKAGE" "$(has pack:check)"
-          expect 'changesets and .changeset/config.json' "$CHANGESETS" "$(is test -f .changeset/config.json)"
-          exit "$failed"
+          import yaml
+
+          env = os.environ
+          errors = []
+          if not re.fullmatch("[0-4]", env["BROWSER_JOBS"]):
+              errors.append(f"browser-jobs must be a whole number from 0 to 4 (found {env['BROWSER_JOBS']!r}).")
+          browser = env["BROWSER_JOBS"] != "0"
+          platform = "true" in (env["TEST_WINDOWS"], env["TEST_MACOS"])
+          package = env["NPM_PACKAGE"] == "true"
+          changesets = env["CHANGESETS"] == "true"
+
+          scripts = json.loads(Path("package.json").read_bytes()).get("scripts", {})
+          for name, needed, setting in [
+              ("verify", True, "always"),
+              ("build", browser or package, "with browser-jobs or npm-package"),
+              ("test:e2e", browser, "with browser-jobs"),
+              ("test:platform", platform, "with test-windows or test-macos"),
+              ("pack:check", package, "with npm-package"),
+          ]:
+              script = scripts.get(name)
+              if needed and not (isinstance(script, str) and script.strip()):
+                  errors.append(f"package.json needs a {name} script that is not empty ({setting}).")
+              if not needed and name in scripts and name != "build":
+                  errors.append(f"package.json has a {name} script that never runs (it runs {setting}).")
+          if Path(".changeset/config.json").exists() != changesets:
+              errors.append("changesets must be true exactly when .changeset/config.json exists.")
+
+          # OWNER/REPO/PATH@REF, where a ref can hold slashes: the caller's own file.
+          path = re.match(r"[^/]+/[^/]+/(\.github/workflows/[^/@]+)@", env["WORKFLOW_REF"])[1]
+          jobs = yaml.safe_load(Path(path).read_bytes())["jobs"]
+          if "gate" not in jobs:
+              errors.append(f"{path} needs a job named gate.")
+          else:
+              needs = jobs["gate"].get("needs", [])
+              missing = set(jobs) - {"gate"} - set([needs] if isinstance(needs, str) else needs)
+              if missing:
+                  errors.append(f"{path}: add {', '.join(sorted(missing))} to the needs of gate.")
+              condition = str(jobs["gate"].get("if")).strip()
+              if not re.fullmatch(r"always\(\)|\$\{\{\s*always\(\)\s*\}\}", condition):
+                  errors.append(f"{path}: gate needs if: always(), or a skipped gate counts as passed.")
+
+          for error in errors:
+              print(f"::error::{error}")
+          raise SystemExit(bool(errors))
 
       - &tools
         name: Install tools from mise.toml
@@ -156,7 +185,7 @@ jobs:
         timeout-minutes: 10
         shell: bash
         run: |
-          version=$(node_modules/.bin/playwright --version || true)
+          version=$(node_modules/.bin/playwright --version) || version="exit code $?"
           version=${version#Version }
           if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
             echo "::error::Browser tests need a released Playwright version installed at the root (found '$version')."
@@ -263,15 +292,18 @@ jobs:
 
       - name: Build and pack with the development tools
         id: pack
+        # Unlike the default shell, this one also stops when a piped command fails.
+        shell: bash
         run: |
           package="$(npm query .workspace | jq -ec 'map(select(.private != true)) | if length == 1 then .[0] else error("expected one public workspace") end')"
+          name="$(jq -r .name <<< "$package")"
           node="$(jq -r '.engines.node' <<< "$package" | sed -nE 's/^>=([0-9]+\.[0-9]+\.[0-9]+)( .*)?$/\1/p')"
           if [[ -z "$node" ]]; then
             echo '::error::The published package needs engines.node as >=X.Y.Z.'
             exit 1
           fi
           npm run build
-          file="$(npm pack --silent --ignore-scripts --workspace "$(jq -r .name <<< "$package")" --pack-destination "$RUNNER_TEMP")"
+          file="$(npm pack --silent --ignore-scripts --workspace "$name" --pack-destination "$RUNNER_TEMP")"
           echo "node=$node" >> "$GITHUB_OUTPUT"
           echo "tarball=$RUNNER_TEMP/$file" >> "$GITHUB_OUTPUT"
 
