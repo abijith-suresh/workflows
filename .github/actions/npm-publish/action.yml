@@ -16,6 +16,9 @@ inputs:
   tag:
     description: dev for a dev build, latest for a stable release
     required: true
+  location:
+    description: Folder of the npm workspace, to read its version on main; needed for latest
+    default: ""
   latest-follows-dev:
     description: Also move latest to this dev build while latest is not a stable version
     default: "false"
@@ -52,5 +55,6 @@ runs:
         PACKAGE: ${{ inputs.package }}
         VERSION: ${{ inputs.version }}
         TAG: ${{ inputs.tag }}
+        LOCATION: ${{ inputs.location }}
         LATEST_FOLLOWS_DEV: ${{ inputs.latest-follows-dev }}
       run: node "$GITHUB_ACTION_PATH/publish.mjs"

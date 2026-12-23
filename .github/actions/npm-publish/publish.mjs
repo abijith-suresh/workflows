@@ -2,20 +2,25 @@
 //
 // Fails on a version that does not fit the tag, a tarball that is not exactly that
 // package and version, a package that overrides the tag or registry, and a stable
-// version older than latest. Does nothing when main has moved on or npm has a newer
-// dev build. It can run again: it skips a version npm already has and finishes the
-// rest, and a stable release can be finished even after main has moved on.
+// version older than latest. Does nothing for a dev build when main has moved on or npm
+// has a newer one, and for a stable version that main no longer has. It can run again:
+// it skips a version npm already has and finishes the rest, whatever main has by then.
+//
+// npm can take minutes to show a new version or its provenance. Until then a rerun
+// fails, because npm never accepts a version twice, and a later one succeeds.
 
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
-const { DIRECTORY, PACKAGE, VERSION, TAG, LATEST_FOLLOWS_DEV, GITHUB_OUTPUT, GITHUB_REPOSITORY, GITHUB_SHA, GITHUB_STEP_SUMMARY } = process.env;
+const { DIRECTORY, PACKAGE, VERSION, TAG, LOCATION, LATEST_FOLLOWS_DEV } = process.env;
+const { GITHUB_OUTPUT, GITHUB_REPOSITORY, GITHUB_RUN_ATTEMPT, GITHUB_SHA, GITHUB_STEP_SUMMARY } = process.env;
 const STABLE = /^(?!0\.0\.0$)\d+\.\d+\.\d+$/;
 const DEV = /^\d+\.\d+\.\d+-dev\.(\d{8})\.(\d+)$/;
 const FITS = { latest: STABLE, dev: DEV };
 
 const npm = (...args) => execFileSync("npm", args, { stdio: "inherit" });
+const github = (path, ...args) => execFileSync("gh", ["api", `repos/${GITHUB_REPOSITORY}/${path}`, ...args], { encoding: "utf8" });
 const output = (line) => appendFileSync(GITHUB_OUTPUT, `${line}\n`);
 
 async function registry(path) {
@@ -51,15 +56,26 @@ function isNewerDev(other) {
 function superseded(alreadyThere, tags) {
   if (TAG === "dev" && isNewerDev(tags.dev)) return `npm already has the newer ${tags.dev}`;
   if (TAG === "latest" && alreadyThere) return undefined;
-  const head = execFileSync("gh", ["api", `repos/${GITHUB_REPOSITORY}/git/ref/heads/main`, "--jq", ".object.sha"], { encoding: "utf8" }).trim();
-  return head === GITHUB_SHA ? undefined : `main has moved on to ${head}`;
+  const head = github("git/ref/heads/main", "--jq", ".object.sha").trim();
+  if (head === GITHUB_SHA) return undefined;
+  if (TAG === "dev") return `main has moved on to ${head}`;
+
+  // Other pull requests may merge while the checks run, so only the version counts.
+  const { version } = JSON.parse(github(`contents/${LOCATION}/package.json?ref=${head}`, "-H", "Accept: application/vnd.github.raw+json"));
+  if (typeof version !== "string") throw new Error(`no version in ${LOCATION}/package.json on main`);
+  if (version === VERSION) return undefined;
+  if (GITHUB_RUN_ATTEMPT !== "1") {
+    throw new Error(`not published: main has version ${version} now. If an earlier attempt did publish ${VERSION}, run this again once npm shows it`);
+  }
+  return `main has version ${version} now`;
 }
 
 /** The release tag has to point at the commit in the provenance, which may be an earlier one. */
 async function publishedCommit() {
-  const { attestations } = await registry(`-/npm/v1/attestations/${PACKAGE.replace("/", "%2f")}@${VERSION}`);
-  const { bundle } = attestations.find(({ predicateType }) => predicateType === "https://slsa.dev/provenance/v1");
-  const { predicate } = JSON.parse(Buffer.from(bundle.dsseEnvelope.payload, "base64"));
+  const { attestations } = await registry(`-/npm/v1/attestations/${PACKAGE.replace("/", "%2f")}@${VERSION}`).catch(() => ({ attestations: [] }));
+  const provenance = attestations.find(({ predicateType }) => predicateType === "https://slsa.dev/provenance/v1");
+  if (!provenance) throw new Error(`npm has ${PACKAGE}@${VERSION} but does not show its provenance yet. Run this again in a few minutes`);
+  const { predicate } = JSON.parse(Buffer.from(provenance.bundle.dsseEnvelope.payload, "base64"));
   const commit = predicate.buildDefinition.resolvedDependencies[0].digest.gitCommit;
   if (!/^[0-9a-f]{40}$/.test(commit)) throw new Error(`no commit in the provenance of ${PACKAGE}@${VERSION}`);
   return commit;
@@ -82,7 +98,11 @@ async function publish() {
     if (TAG === "latest" && STABLE.test(tags.latest) && tags.latest.localeCompare(VERSION, "en", { numeric: true }) > 0) {
       throw new Error(`${VERSION} is older than the current latest, ${tags.latest}`);
     }
-    npm("publish", tarball, "--tag", TAG, "--access", "public", "--provenance", "--ignore-scripts");
+    try {
+      npm("publish", tarball, "--tag", TAG, "--access", "public", "--provenance", "--ignore-scripts");
+    } catch {
+      throw new Error(`npm did not accept ${PACKAGE}@${VERSION}, see above. If it already has this version, run this again in a few minutes`);
+    }
     output("published=true");
   }
   if (TAG === "dev" && LATEST_FOLLOWS_DEV === "true" && tags.latest !== VERSION && !STABLE.test(tags.latest)) {

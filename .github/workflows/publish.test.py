@@ -119,7 +119,7 @@ class ReleasePlan(PublishCase):
         ]:
             with self.subTest(name):
                 self.check(self.plan(**options), None)
-                self.assertEqual(self.outputs(), {"mode": mode, "package": "@owner/cli", "version": options.get("version", "1.1.0")})
+                self.assertEqual(self.outputs(), {"mode": mode, "package": "@owner/cli", "version": options.get("version", "1.1.0"), "location": "apps/cli"})
                 self.assertEqual((self.dir / "temp/npm-package/notes.md").exists(), mode == "publish")
 
     def test_notes_are_the_entry_of_this_version(self):
@@ -297,19 +297,20 @@ class Wiring(unittest.TestCase):
         """Follows artifact, package and version from the plan to npm."""
         for workflow, source, condition, artifact, tag, extra in [
             (DEV, "build", "steps.plan.outputs.version != ''", "dev-package", "dev", {"latest-follows-dev": "${{ inputs.latest-follows-dev }}"}),
-            (RELEASE, "check", "steps.plan.outputs.mode != 'none'", "release-package", "latest", {}),
+            (RELEASE, "check", "steps.plan.outputs.mode != 'none'", "release-package", "latest", {"location": "${{ needs.check.outputs.location }}"}),
         ]:
             with self.subTest(tag):
                 planned = {name: "${{ steps.plan.outputs.%s }}" % name for name in ["package", "version"]}
                 job = workflow["jobs"][source]
                 self.assertEqual(job["steps"][-1], {"name": PACK, "id": "pack", "if": condition, "uses": "$/.github/actions/npm-pack", "with": {**planned, "artifact": artifact}})
                 self.assertEqual(job["steps"][-2]["id"], "plan")
-                outputs = {key: value for key, value in job["outputs"].items() if key != "mode"}
+                outputs = {key: value for key, value in job["outputs"].items() if key not in ["mode", "location"]}
                 self.assertEqual(outputs, {**planned, "artifact-id": "${{ steps.pack.outputs.artifact-id }}"})
                 received = {name: "${{ needs.%s.outputs.%s }}" % (source, name) for name in outputs}
                 self.assertEqual(workflow["jobs"]["npm"]["needs"], [source])
                 self.assertEqual(workflow["jobs"]["npm"]["steps"], [{"name": PUBLISH, "id": "publish", "uses": "$/.github/actions/npm-publish", "with": {**received, "tag": tag, **extra}}])
-        self.assertEqual(RELEASE["jobs"]["check"]["outputs"]["mode"], "${{ steps.plan.outputs.mode }}")
+        for name in ["mode", "location"]:
+            self.assertEqual(RELEASE["jobs"]["check"]["outputs"][name], "${{ steps.plan.outputs.%s }}" % name)
 
         check, upload = ACTIONS["npm-pack"]["runs"]["steps"]
         self.assertEqual(set(check) | set(upload), {"name", "id", "shell", "env", "run", "uses", "with"})
@@ -318,7 +319,7 @@ class Wiring(unittest.TestCase):
         self.assertEqual(ACTIONS["npm-pack"]["outputs"]["artifact-id"]["value"], "${{ steps.upload.outputs.artifact-id }}")
         download, _, publish = ACTIONS["npm-publish"]["runs"]["steps"]
         self.assertEqual(download["with"], {"artifact-ids": "${{ inputs.artifact-id }}", "path": publish["env"]["DIRECTORY"]})
-        for step, names in [(check, ["PACKAGE", "VERSION"]), (publish, ["PACKAGE", "VERSION", "TAG", "LATEST_FOLLOWS_DEV"])]:
+        for step, names in [(check, ["PACKAGE", "VERSION"]), (publish, ["PACKAGE", "VERSION", "TAG", "LOCATION", "LATEST_FOLLOWS_DEV"])]:
             for name in names:
                 self.assertEqual(step["env"][name], "${{ inputs.%s }}" % name.lower().replace("_", "-"))
 

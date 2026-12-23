@@ -35,6 +35,7 @@ jobs:
       mode: ${{ steps.plan.outputs.mode }}
       package: ${{ steps.plan.outputs.package }}
       version: ${{ steps.plan.outputs.version }}
+      location: ${{ steps.plan.outputs.location }}
       artifact-id: ${{ steps.pack.outputs.artifact-id }}
     steps:
       - &checkout
@@ -64,6 +65,7 @@ jobs:
           workspace="$(npm query .workspace | jq -ec 'map(select(.private != true)) | if length == 1 then .[0] else error("expected one public workspace") end')"
           package="$(jq -er .name <<< "$workspace")"
           version="$(jq -er .version <<< "$workspace")"
+          location="$(jq -er .location <<< "$workspace")"
           npm exec -- changeset status --output "$RUNNER_TEMP/status.json"
           changesets="$(jq '.changesets | length' "$RUNNER_TEMP/status.json")"
           # -e also fails on an empty file, which would otherwise read as no changesets.
@@ -83,14 +85,14 @@ jobs:
             mkdir "$RUNNER_TEMP/npm-package"
             notes="$RUNNER_TEMP/npm-package/notes.md"
             awk -v heading="## $version" '/^## / { found = $0 == heading; next } found' \
-              "$(jq -er .location <<< "$workspace")/CHANGELOG.md" > "$notes"
+              "$location/CHANGELOG.md" > "$notes"
             if ! grep -q '[^[:space:]]' "$notes"; then
               echo "::error::CHANGELOG.md has no entry for $version, so changeset version did not make it."
               exit 1
             fi
           fi
           echo "$package@$version: $mode" >> "$GITHUB_STEP_SUMMARY"
-          printf '%s\n' "mode=$mode" "package=$package" "version=$version" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "mode=$mode" "package=$package" "version=$version" "location=$location" >> "$GITHUB_OUTPUT"
 
       # $/ is this repository at the commit of this file, not the caller.
       - name: Check and upload the package
@@ -161,12 +163,13 @@ jobs:
           artifact-id: ${{ needs.check.outputs.artifact-id }}
           package: ${{ needs.check.outputs.package }}
           version: ${{ needs.check.outputs.version }}
+          location: ${{ needs.check.outputs.location }}
           tag: latest
 
   github-release:
     name: github-release
     needs: [check, npm]
-    # Empty when this version is not on npm, because main had moved on.
+    # Empty when this version is not on npm, because main has another one by now.
     if: needs.npm.outputs.commit != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 5
