@@ -76,6 +76,8 @@ const cases = [
   ["a version pull request with source changes is not", { ...output, ...src }, missing, release],
   ["a fork is not the version pull request", output, missing, { ...release, ...fork }],
   ["a missing config fails", src, /could not run/, {}, { ".changeset/config.json": null }],
+  ["introducing Changesets needs a changeset", { ...src, ".changeset/config.json": config }, missing, {}, { ".changeset/config.json": null }],
+  ["introducing Changesets with a changeset passes", { ...src, ...patch("@x/cli"), ".changeset/config.json": config }, PASS, {}, { ".changeset/config.json": null }],
   ["patterns that are not a list fail", src, /must be arrays/, {}, { ".changeset/config.json": { changedFilePatterns: "src/**" } }],
   ["workspaces that match nothing fail", src, /no package here is versioned/, {}, { "package.json": { workspaces: ["nope/*"] } }],
   ["making the last versioned package private fails", { "apps/cli/package.json": { ...cli, private: true }, ".changeset/old.md": null }, /no package here is versioned/],

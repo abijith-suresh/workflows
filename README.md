@@ -35,7 +35,7 @@ and job names:
 
 | Caller file | Jobs | Extra setup |
 |---|---|---|
-| `ci.yml` | `ci`, `dependency-review`, `gate` | root `mise.toml`, one lockfile, a `verify` script; dependency review needs a public repository or the licensing for it |
+| `ci.yml` | `ci`, `gate` | root `mise.toml`, one lockfile, the root scripts its settings need; dependency review needs a public repository or the licensing for it |
 | `pr-title.yml` | `pr-title` | none |
 | `dependabot-auto-merge.yml` | `dependabot` | Dependabot config and auto-merge enabled in repository settings |
 | `release-please.yml` | `release-please` | root release-please config and manifest, `RELEASE_PLEASE_TOKEN` secret |
@@ -43,13 +43,13 @@ and job names:
 Require exactly two checks in branch protection: `gate` and
 `pr-title / Validate title`. `gate` runs the [gate
 action](.github/actions/gate/action.yml), which fails unless every job in its
-`needs` succeeded. Repository-local jobs (a qpdf smoke, for example) go in
-`ci.yml` and in the gate's `needs`. Every job runs on every pull request: do
-not add path filters, because the gate treats a skipped job as a failure.
-Changesets workspaces also add a `changeset` job running the [changeset
-action](.github/actions/changeset/action.yml) to `ci.yml` and the gate's
-`needs`, and uninstall the Changesets bot. Keep no inline copies of the shared
-jobs. The shared workflow is the only implementation.
+`needs` succeeded. Keep its `if: always()`: GitHub counts a skipped required
+check as passed, so a run cancelled before its jobs finish must still get a
+failing gate.
+Repository-local jobs (a qpdf smoke, for example) go in `ci.yml` and in the
+gate's `needs`. Every job runs on every pull request: do not add path filters,
+because the gate treats a skipped job as a failure. Keep no inline copies of the
+shared jobs. The shared workflow is the only implementation.
 
 ## Dev build failure alerts
 
@@ -88,20 +88,42 @@ dev build.
 
 ## Continuous integration
 
-[ci.yml](.github/workflows/ci.yml) is the shared CI for every project. It
-installs the tools pinned in the root `mise.toml`, installs from the one
-lockfile (npm or Bun), and runs the root `verify` script. Put every check that
-is not a browser test in `verify`, so CI and a local run agree.
+[ci.yml](.github/workflows/ci.yml) is the shared CI for Node and Bun projects.
+It installs the tools pinned in the root `mise.toml` and the one lockfile, then
+runs named root scripts. Its header lists each script, and its inputs say when
+the script is needed. Put every check that has no script of its own in `verify`,
+so CI and a local run agree.
 
-It then runs `test:e2e` in Chromium, Firefox, and WebKit against the build that
-`verify` left behind. When that fails, `test-results/` and `playwright-report/`
-upload as the `browser-test-results` artifact. Projects without a browser suite
-turn it off:
+Callers differ only in their settings:
 
-```yaml
-    with:
-      browser-tests: false
-```
+| Project | `with:` |
+|---|---|
+| Site with browser tests | none |
+| Long browser suite | `browser-jobs: 4` splits it over four parallel jobs |
+| No browser tests | `browser-jobs: 0` |
+| Installable CLI | `test-windows: true`, `test-macos: true`, `npm-package: true` |
+| Changesets workspace | `changesets: true`; uninstall the Changesets bot |
+
+A setting and its script must come and go together: CI fails when only one of
+them is there. A pull request that removes both passes, so look for that in
+review. `ci / verify` also fails when the caller's `gate` does not need every
+other job in its file, can be skipped, or does more than run the gate action.
+
+When a browser job leaves results, passed or failed, they upload as
+`browser-results-<job>`. The last inner job, `result`, fails unless every other
+job succeeded or was skipped because its setting is off.
+
+## New kind of project
+
+`ci.yml` is the Node and Bun implementation, not a general one. For anything
+else, such as a native Windows app:
+
+1. Use the gate action, the title check and Dependabot auto-merge as they are,
+   and call [dependency-review.yml](.github/workflows/dependency-review.yml)
+   directly.
+2. Add one local job that builds and tests the project, and list it in the same
+   gate's `needs`.
+3. Move that job here when a second repository needs it.
 
 ## Shared defaults
 

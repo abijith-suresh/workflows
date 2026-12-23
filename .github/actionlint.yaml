@@ -1,0 +1,6 @@
+paths:
+  .github/workflows/ci.yml:
+    ignore:
+      # actionlint v1.7.12 predates $/, a path in the repository of the file itself.
+      # policy.yml checks that these paths exist.
+      - 'specifying action "\$/[^"]+" in invalid format because ref is missing'

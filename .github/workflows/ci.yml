@@ -1,46 +1,152 @@
 name: CI
 
-# Callers need a root mise.toml that pins every tool exactly, one lockfile
-# (package-lock.json or bun.lock), and a root package.json with a verify script.
-# The browser suite is on by default: it needs Playwright in the lockfile, a
-# test:e2e script, and a verify script that leaves the build test:e2e serves.
+# Shared CI for Node and Bun projects. Call it from pull_request only.
+#
+# Callers need a root mise.toml that pins every tool exactly, one root lockfile
+# (package-lock.json or bun.lock), and these root scripts:
+#   verify         always: every check that is not listed below
+#   build          with browser-jobs or npm-package
+#   test:e2e       with browser-jobs: runs against the build; above 1 job it must
+#                  accept --shard
+#   test:platform  with test-windows or test-macos: what must pass on that system
+#   pack:check     with npm-package: packs the CLI, installs it and checks it;
+#                  --tarball <absolute path> checks that file instead
+# A setting without its script fails, and so does a script without its setting.
+# So does a caller whose gate job does not need every other job in its file.
+#
+# Browsers are remote: the Playwright test runner connects by itself, other
+# scripts connect to PW_TEST_CONNECT_WS_ENDPOINT instead of calling launch(), and
+# downloads need saveAs() because path() is unavailable.
 on:
   workflow_call:
     inputs:
-      browser-tests:
-        description: Run test:e2e in Chromium, Firefox, and WebKit after verify
-        required: false
+      browser-jobs:
+        description: Parallel jobs that share test:e2e, from 0 (no browser tests) to 4
+        type: number
+        default: 1
+      test-windows:
+        description: Run test:platform on Windows
         type: boolean
-        default: true
+        default: false
+      test-macos:
+        description: Run test:platform on macOS
+        type: boolean
+        default: false
+      npm-package:
+        description: Check the one public npm workspace as an installed package, also on its oldest supported Node
+        type: boolean
+        default: false
+      changesets:
+        description: Require a changeset when a versioned package changes
+        type: boolean
+        default: false
 
 permissions: {}
 
 jobs:
   verify:
-    name: Verify
+    name: verify
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
       contents: read
     steps:
-      - name: Check out caller repository
+      - &checkout
+        name: Check out caller repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install tools from mise.toml
+      - name: Check settings against the repository
+        # Python, because a failing command in a shell condition reads as "no".
+        shell: python
+        env:
+          WORKFLOW_REF: ${{ github.workflow_ref }}
+          BROWSER_JOBS: ${{ inputs.browser-jobs }}
+          TEST_WINDOWS: ${{ inputs.test-windows }}
+          TEST_MACOS: ${{ inputs.test-macos }}
+          NPM_PACKAGE: ${{ inputs.npm-package }}
+          CHANGESETS: ${{ inputs.changesets }}
+        run: |
+          import json
+          import os
+          import re
+          from pathlib import Path
+
+          import yaml
+
+          env = os.environ
+          errors = []
+          if not re.fullmatch("[0-4]", env["BROWSER_JOBS"]):
+              errors.append(f"browser-jobs must be a whole number from 0 to 4 (found {env['BROWSER_JOBS']!r}).")
+          browser = env["BROWSER_JOBS"] != "0"
+          platform = "true" in (env["TEST_WINDOWS"], env["TEST_MACOS"])
+          package = env["NPM_PACKAGE"] == "true"
+          changesets = env["CHANGESETS"] == "true"
+
+          scripts = json.loads(Path("package.json").read_bytes()).get("scripts", {})
+          for name, needed, setting in [
+              ("verify", True, "always"),
+              ("build", browser or package, "with browser-jobs or npm-package"),
+              ("test:e2e", browser, "with browser-jobs"),
+              ("test:platform", platform, "with test-windows or test-macos"),
+              ("pack:check", package, "with npm-package"),
+          ]:
+              script = scripts.get(name)
+              if needed and not (isinstance(script, str) and script.strip()):
+                  errors.append(f"package.json needs a {name} script that is not empty ({setting}).")
+              if not needed and name in scripts and name != "build":
+                  errors.append(f"package.json has a {name} script that never runs (it runs {setting}).")
+          if Path(".changeset/config.json").exists() != changesets:
+              errors.append("changesets must be true exactly when .changeset/config.json exists.")
+
+          # OWNER/REPO/PATH@refs/..., the caller's own file.
+          path = re.match(r"[^/]+/[^/]+/(\.github/workflows/[^/]+)@refs/", env["WORKFLOW_REF"])[1]
+          # BaseLoader keeps every value a string; YAML would read a job named on as true.
+          jobs = yaml.load(Path(path).read_bytes(), yaml.BaseLoader)["jobs"]
+          if "gate" not in jobs:
+              errors.append(f"{path} needs a job named gate.")
+          else:
+              gate = jobs["gate"]
+              needs = gate.get("needs", [])
+              missing = set(jobs) - {"gate"} - set([needs] if isinstance(needs, str) else needs)
+              if missing:
+                  errors.append(f"{path}: add {', '.join(sorted(missing))} to the needs of gate.")
+              bare = lambda value: re.sub(r"[\s${}]", "", str(value))
+              if bare(gate.get("if")) != "always()":
+                  errors.append(f"{path}: gate needs if: always(), or a skipped gate counts as passed.")
+              step, *others = gate.get("steps") or [{}]
+              if (
+                  others
+                  or "continue-on-error" in gate
+                  or set(step) - {"name", "uses", "with"}
+                  or not step.get("uses", "").startswith("abijith-suresh/workflows/.github/actions/gate@")
+                  or bare(step.get("with", {}).get("needs")) != "toJSON(needs)"
+              ):
+                  errors.append(f"{path}: gate runs only the gate action, with its needs from toJSON(needs).")
+
+          for error in errors:
+              print(f"::error::{error}")
+          raise SystemExit(bool(errors))
+
+      - &tools
+        name: Install tools from mise.toml
         uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
 
-      - name: Cache packages
+      - &cache
+        name: Cache packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
+          # npm on Windows uses the AppData folder.
           path: |
             ~/.npm
+            ~/AppData/Local/npm-cache
             ~/.bun/install/cache
           key: packages-${{ runner.os }}-${{ hashFiles('package-lock.json', 'bun.lock') }}
           restore-keys: packages-${{ runner.os }}-
 
-      - name: Install dependencies
+      - &install
+        name: Install dependencies
         shell: bash
         run: |
           if [[ -f package-lock.json && ! -f bun.lock ]]; then
@@ -57,21 +163,234 @@ jobs:
       - name: Verify project
         run: '"$PACKAGE_MANAGER" run verify'
 
-      - name: Install Playwright browsers
-        if: inputs.browser-tests
-        run: node_modules/.bin/playwright install --with-deps chromium firefox webkit
+      # Its own step, so that editing verify cannot drop it.
+      - name: Check the installed package
+        if: inputs.npm-package
+        run: npm run pack:check
+
+  browser:
+    name: browser (${{ matrix.job }})
+    if: inputs.browser-jobs != 0
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON('[[0],[1],[1,2],[1,2,3],[1,2,3,4]]')[inputs.browser-jobs] }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - *tools
+      - *cache
+      - *install
+
+      - name: Build
+        run: '"$PACKAGE_MANAGER" run build'
+
+      # The browsers run in Playwright's own image, which already holds the Ubuntu
+      # packages they need; the tests stay on the runner and connect to it. The
+      # server has no authentication, so it listens on loopback only. Without
+      # --rm, a crashed server keeps its log.
+      - name: Start Playwright browsers
+        timeout-minutes: 10
+        shell: bash
+        run: |
+          version=$(node_modules/.bin/playwright --version) || version="exit code $?"
+          version=${version#Version }
+          if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Browser tests need a released Playwright version installed at the root (found '$version')."
+            exit 1
+          fi
+
+          image=mcr.microsoft.com/playwright:v$version-noble
+          attempt=1
+          until timeout 3m docker pull "$image"; do
+            if (( attempt == 3 )); then
+              echo "::error::Could not pull $image in $attempt attempts."
+              exit 1
+            fi
+            attempt=$((attempt + 1))
+            sleep 5
+          done
+
+          endpoint=ws://127.0.0.1:17321/
+          docker run --detach --name playwright --init --ipc=host --network=host --user pwuser \
+            --volume "$PWD/node_modules:/caller/node_modules:ro" "$image" \
+            node /caller/node_modules/.bin/playwright run-server --host 127.0.0.1 --port 17321
+          for _ in {1..30}; do
+            if [[ "$(docker logs playwright 2>&1)" == *"Listening on $endpoint"* ]]; then
+              echo "PW_TEST_CONNECT_WS_ENDPOINT=$endpoint" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 1
+          done
+          docker logs playwright || true
+          echo '::error::The Playwright server did not start within 30 seconds.'
+          exit 1
 
       - name: Run browser tests
-        if: inputs.browser-tests
-        run: '"$PACKAGE_MANAGER" run test:e2e'
+        id: e2e
+        env:
+          JOB: ${{ matrix.job }}
+          JOBS: ${{ inputs.browser-jobs }}
+        run: |
+          args=()
+          if [[ "$JOBS" != 1 ]]; then
+            # npm needs -- before arguments for the script; bun would pass it on.
+            if [[ "$PACKAGE_MANAGER" == npm ]]; then args+=(--); fi
+            args+=("--shard=$JOB/$JOBS")
+          fi
+          "$PACKAGE_MANAGER" run test:e2e "${args[@]}"
 
-      - name: Upload browser failure artifacts
-        if: failure() && inputs.browser-tests
+      - name: Show Playwright server log
+        if: always() && (steps.e2e.outcome == 'failure' || steps.e2e.outcome == 'cancelled')
+        run: docker logs playwright
+
+      # Playwright writes results as tests finish. A job that hits its time limit may
+      # leave none: set globalTimeout below it to get a report.
+      - name: Upload browser results
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: browser-test-results
+          name: browser-results-${{ matrix.job }}
           path: |
             test-results/
             playwright-report/
+            apps/*/test-results/
+            apps/*/playwright-report/
           if-no-files-found: ignore
           retention-days: 7
+
+  windows:
+    name: windows
+    if: inputs.test-windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps: &platform-steps
+      - *checkout
+      - *tools
+      - *cache
+      - *install
+      - name: Check the project on this platform
+        # On Windows, Git Bash puts the real git.exe first on PATH.
+        shell: bash
+        run: '"$PACKAGE_MANAGER" run test:platform'
+
+  macos:
+    name: macos
+    if: inputs.test-macos
+    # GitHub cancelled macOS arm64 jobs for lack of capacity; Intel runners start.
+    runs-on: macos-26-intel
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps: *platform-steps
+
+  minimum-node:
+    name: minimum-node
+    if: inputs.npm-package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - *checkout
+      - *tools
+      - *cache
+      - *install
+
+      - name: Build and pack with the development tools
+        id: pack
+        # Unlike the default shell, this one also stops when a piped command fails.
+        shell: bash
+        run: |
+          package="$(npm query .workspace | jq -ec 'map(select(.private != true)) | if length == 1 then .[0] else error("expected one public workspace") end')"
+          name="$(jq -r .name <<< "$package")"
+          node="$(jq -r '.engines.node' <<< "$package" | sed -nE 's/^>=([0-9]+\.[0-9]+\.[0-9]+)( .*)?$/\1/p')"
+          if [[ -z "$node" ]]; then
+            echo '::error::The published package needs engines.node as >=X.Y.Z.'
+            exit 1
+          fi
+          npm run build
+          file="$(npm pack --silent --ignore-scripts --workspace "$name" --pack-destination "$RUNNER_TEMP")"
+          echo "node=$node" >> "$GITHUB_OUTPUT"
+          echo "tarball=$RUNNER_TEMP/$file" >> "$GITHUB_OUTPUT"
+
+      - name: Set up the oldest supported Node and its own npm
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ steps.pack.outputs.node }}
+          package-manager-cache: false
+
+      - name: Install and check the package
+        env:
+          NODE_VERSION: ${{ steps.pack.outputs.node }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          npm_config_engine_strict: "true"
+        run: |
+          test "$(node --version)" = "v$NODE_VERSION"
+          npm run pack:check -- --tarball "$TARBALL"
+
+  dependency-review:
+    name: dependency-review
+    permissions:
+      contents: read
+    uses: ./.github/workflows/dependency-review.yml
+
+  changeset:
+    name: changeset
+    if: inputs.changesets
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      # $/ is this repository at the commit of this file, not the caller.
+      - name: Require a changeset for changed versioned packages
+        uses: $/.github/actions/changeset
+
+  # GitHub counts a skipped job as a success. This job fails unless every job
+  # above succeeded or was skipped because its setting is off.
+  result:
+    name: result
+    if: always()
+    needs: [verify, browser, windows, macos, minimum-node, dependency-review, changeset]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Require the expected result from every job
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          BROWSER_JOBS: ${{ inputs.browser-jobs }}
+          TEST_WINDOWS: ${{ inputs.test-windows }}
+          TEST_MACOS: ${{ inputs.test-macos }}
+          NPM_PACKAGE: ${{ inputs.npm-package }}
+          CHANGESETS: ${{ inputs.changesets }}
+        run: |
+          failed=0
+          expect() {
+            local want got
+            case "$2" in
+              true | [1-4]) want=success ;;
+              false | 0) want=skipped ;;
+              *) want="a valid setting (found '$2')" ;;
+            esac
+            got="$(jq -r --arg job "$1" '.[$job].result' <<< "$NEEDS_JSON")"
+            echo "$1: $got"
+            if [[ "$got" != "$want" ]]; then
+              echo "::error::$1: expected $want, got $got."
+              failed=1
+            fi
+          }
+          expect verify true
+          expect dependency-review true
+          expect browser "$BROWSER_JOBS"
+          expect windows "$TEST_WINDOWS"
+          expect macos "$TEST_MACOS"
+          expect minimum-node "$NPM_PACKAGE"
+          expect changeset "$CHANGESETS"
+          exit "$failed"

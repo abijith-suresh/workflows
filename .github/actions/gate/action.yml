@@ -5,8 +5,8 @@ description: Fail unless every job in the calling job's needs succeeded.
 #
 #   gate:
 #     name: gate
-#     if: ${{ !cancelled() }}
-#     needs: [ci, dependency-review]
+#     if: always()
+#     needs: [ci]
 #     runs-on: ubuntu-24.04
 #     timeout-minutes: 5
 #     permissions: {}
@@ -16,7 +16,8 @@ description: Fail unless every job in the calling job's needs succeeded.
 #           needs: ${{ toJSON(needs) }}
 #
 # The step runs inside the caller's job, so the check keeps the caller's job
-# name. Skipped and cancelled jobs count as failures.
+# name. Skipped and cancelled jobs count as failures. Keep if: always(), because
+# GitHub lets a pull request merge when a required check was skipped.
 inputs:
   needs:
     description: The calling job's needs context, passed as toJSON(needs)
