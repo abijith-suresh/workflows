@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.16.0](https://github.com/abijith-suresh/workflows/compare/v0.15.0...v0.16.0) (2026-12-23)
+
+
+### Features
+
+* add shared npm publishing workflows ([#79](https://github.com/abijith-suresh/workflows/issues/79)) ([39f051e](https://github.com/abijith-suresh/workflows/commit/39f051e9395f4a70bd2c5f9a29feff6233cfb825))
+
 ## [0.15.0](https://github.com/abijith-suresh/workflows/compare/v0.14.0...v0.15.0) (2026-12-23)
 
 
