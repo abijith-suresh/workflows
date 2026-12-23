@@ -169,7 +169,8 @@ jobs:
         run: npm run pack:check
 
   browser:
-    name: browser (${{ matrix.job }})
+    # GitHub adds the shard, as in browser (1), and leaves it out when the job is skipped.
+    name: browser
     if: inputs.browser-jobs != 0
     strategy:
       fail-fast: false

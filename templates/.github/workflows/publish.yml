@@ -1,0 +1,30 @@
+name: Publish
+
+# npm trusts the name of this file. Do not rename it, and do not add an environment.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch: # A dev build only.
+
+permissions: {}
+
+jobs:
+  # Leave this job out until the project wants stable releases.
+  release:
+    name: release
+    permissions:
+      contents: write
+      id-token: write
+      pull-requests: write
+    uses: abijith-suresh/workflows/.github/workflows/changesets-release.yml@FULL_COMMIT_SHA # vX.Y.Z
+    secrets:
+      RELEASE_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  dev:
+    name: dev
+    permissions:
+      actions: read
+      contents: read
+      id-token: write
+      issues: write
+    uses: abijith-suresh/workflows/.github/workflows/dev-build.yml@FULL_COMMIT_SHA # vX.Y.Z

@@ -1,6 +1,7 @@
+# actionlint v1.7.12 predates $/, a path in the repository of the file itself, and
+# the concurrency queue (rhysd/actionlint#657). policy.yml checks that these paths exist.
 paths:
-  .github/workflows/ci.yml:
+  .github/workflows/{ci,dev-build,changesets-release}.yml:
     ignore:
-      # actionlint v1.7.12 predates $/, a path in the repository of the file itself.
-      # policy.yml checks that these paths exist.
       - 'specifying action "\$/[^"]+" in invalid format because ref is missing'
+      - '^unexpected key "queue" for "concurrency" section\. expected one of "cancel-in-progress", "group"$'

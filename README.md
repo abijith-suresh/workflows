@@ -2,8 +2,7 @@
 
 Reusable GitHub Actions workflows and default repository configuration for
 [Abijith Suresh](https://github.com/abijith-suresh)'s repositories. Callers keep
-their triggers and application-specific checks, deployment, and publishing
-logic.
+their triggers, application-specific checks, and deployment.
 
 ## Adopting a workflow
 
@@ -35,10 +34,11 @@ and job names:
 
 | Caller file | Jobs | Extra setup |
 |---|---|---|
-| `ci.yml` | `ci`, `gate` | root `mise.toml`, one lockfile, the root scripts its settings need; dependency review needs a public repository or the licensing for it |
+| `ci.yml` | `ci`, `gate` | root `mise.toml`, one lockfile, the root scripts its settings need; dependency review needs the dependency graph turned on in the repository settings, and a public repository or the licensing for it |
 | `pr-title.yml` | `pr-title` | none |
 | `dependabot-auto-merge.yml` | `dependabot` | Dependabot config and auto-merge enabled in repository settings |
 | `release-please.yml` | `release-please` | root release-please config and manifest, `RELEASE_PLEASE_TOKEN` secret |
+| `publish.yml` | `release`, `dev` | npm packages only, instead of `release-please.yml`; see [Publishing to npm](#publishing-to-npm) |
 
 Require exactly two checks in branch protection: `gate` and
 `pr-title / Validate title`. `gate` runs the [gate
@@ -51,40 +51,45 @@ gate's `needs`. Every job runs on every pull request: do not add path filters,
 because the gate treats a skipped job as a failure. Keep no inline copies of the
 shared jobs. The shared workflow is the only implementation.
 
-## Dev build failure alerts
+## Publishing to npm
 
-A publish workflow that puts a `dev` build on npm on every merge can run the
-[failure-issue action](.github/actions/failure-issue/action.yml) as its final
-job, so a failed publish job opens one tracking issue assigned to the
-repository owner and the next successful built run closes it. Repeat failures
-comment on the same issue instead of opening new ones. Add it under `jobs:` as
-the only step of a job that needs the publish jobs, with `issues: write` on
-that job alone:
+A repository with one public npm workspace copies
+[publish.yml](templates/.github/workflows/publish.yml), which has two jobs:
 
-```yaml
-  failure-issue:
-    name: failure-issue
-    if: ${{ !cancelled() }}
-    needs: [dev]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    permissions:
-      actions: read
-      issues: write
-    steps:
-      - uses: abijith-suresh/workflows/.github/actions/failure-issue@FULL_COMMIT_SHA # vX.Y.Z
-        with:
-          needs: ${{ toJSON(needs) }}
-          built: ${{ needs.dev.outputs.built }}
-```
+- `release` calls
+  [changesets-release.yml](.github/workflows/changesets-release.yml). It keeps
+  the version pull request up to date. After that is merged, it publishes under
+  `latest` and creates the tag and GitHub release `<package>@<version>`.
+- `dev` calls [dev-build.yml](.github/workflows/dev-build.yml). On every push to
+  main with a pending changeset, it publishes a build under `dev`. A failure
+  opens one issue, and the next published build closes it.
 
-Pass `built` as an explicit `true` or `false` when a successful run can publish
-nothing; `false` does not count as a recovery. Otherwise omit it and need every
-publish job.
+In both, one job without any write access builds and checks the tarball, and a
+second one publishes that same file without running project code. Set up:
 
-Put concurrency on the jobs, not the workflow: `queue: max` on the release job,
-and a separate group without a queue on the dev job, so close merges publish one
-dev build.
+1. Root scripts `verify`, `build`, `pack:check` and `version:packages`; the
+   workflow headers say what each one does.
+2. A trusted publisher on npmjs.com for this repository and the file name
+   `publish.yml`, without an environment, that allows `npm publish`. npm checks
+   the name of the calling file, so renaming it stops publishing.
+3. The repository variable `NPM_PUBLISH_DEV` set to `true`. Without it, dev
+   builds are only checked.
+4. The secret `RELEASE_TOKEN`, a fine-grained token with write access to contents
+   and pull requests. Without it the version pull request still appears, if the
+   repository lets GitHub Actions create pull requests, but CI does not start on
+   it.
+
+For dev builds only, leave out the `release` job. Until the first stable
+release, `latest-follows-dev: true` also moves `latest` to each dev build, so that
+a plain `npx <package>` is not stale. The trusted publisher must then allow
+`npm dist-tag` too.
+
+A failed run is safe to run again: it skips what npm already has and finishes the
+rest. A dev build is not published once main has moved on.
+
+`changesets-release.yml` always asks for `id-token: write`, and GitHub refuses the
+whole call when the caller does not grant it. A repository that publishes nothing
+to npm keeps its own release workflow.
 
 ## Continuous integration
 
@@ -145,7 +150,7 @@ Single-package repositories release with release-please and tag `vX.Y.Z`, the
 release-please default. Leave `include-v-in-tag` and `include-v-in-release-name`
 unset for the shared
 [release-please.yml](.github/workflows/release-please.yml). Workspaces that
-publish several packages with Changesets keep its `<package>@<version>` tags, and
+release with Changesets keep its `<package>@<version>` tags, and
 declare in `.changeset/config.json` which packages are versioned
 (`privatePackages`, `ignore`) and which of their files count as a change
 (`changedFilePatterns`). The changeset action reads those settings, so a

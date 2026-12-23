@@ -1,0 +1,147 @@
+name: Dev build
+
+# Publishes <next version>-dev.<commit date>.<run number> under the npm tag dev when
+# a changeset is pending, and tracks failures in one issue.
+#
+# Callers need a root mise.toml that pins Node and npm, a package-lock.json, exactly
+# one public npm workspace, and the root scripts verify, build and pack:check from
+# ci.yml. Dependencies install without their install scripts here.
+#
+# Set the repository variable NPM_PUBLISH_DEV to true to publish; without it the
+# build is only checked. npm trusts the name of the CALLER's file, so do not rename
+# it or give its job an environment. The caller grants id-token: write.
+on:
+  workflow_call:
+    inputs:
+      latest-follows-dev:
+        description: Also move latest to each dev build, until the first stable release
+        type: boolean
+        default: false
+
+permissions: {}
+
+jobs:
+  build:
+    name: build
+    if: github.ref == 'refs/heads/main' && !github.event.repository.fork
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    outputs:
+      package: ${{ steps.plan.outputs.package }}
+      version: ${{ steps.plan.outputs.version }}
+      artifact-id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - name: Check out caller repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install tools from mise.toml
+        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5.6.0
+        with:
+          cache: false
+
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+
+      - name: Choose the dev version
+        id: plan
+        shell: bash
+        run: |
+          package="$(npm query .workspace | jq -er 'map(select(.private != true)) | if length == 1 then .[0].name else error("expected one public workspace") end')"
+          npm exec -- changeset status --output "$RUNNER_TEMP/status.json"
+          next="$(jq -er --arg name "$package" '[.releases[] | select(.name == $name and .type != "none") | .newVersion] | first // ""' "$RUNNER_TEMP/status.json")"
+          if [[ -z "$next" ]]; then
+            echo "No pending changeset for \`$package\`, so no dev build." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          # The commit date, not today's, so that a rerun gets the same version.
+          date="$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d)"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+          echo "version=$next-dev.$date.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+      # The version comes first, so that the file that was checked is the one published.
+      - name: Stamp, verify, pack and check the package
+        if: steps.plan.outputs.version != ''
+        shell: bash
+        env:
+          PACKAGE: ${{ steps.plan.outputs.package }}
+          VERSION: ${{ steps.plan.outputs.version }}
+        run: |
+          npm pkg set version="$VERSION" --workspace "$PACKAGE"
+          npm run verify
+          npm run build
+          mkdir -p "$RUNNER_TEMP/npm-package"
+          file="$(npm pack --silent --ignore-scripts --workspace "$PACKAGE" --pack-destination "$RUNNER_TEMP/npm-package")"
+          npm run pack:check -- --tarball "$RUNNER_TEMP/npm-package/$file"
+
+      - name: Upload the checked tarball
+        id: upload
+        if: steps.plan.outputs.version != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dev-package
+          path: ${{ runner.temp }}/npm-package
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  npm:
+    name: npm
+    needs: [build]
+    if: needs.build.outputs.version != '' && vars.NPM_PUBLISH_DEV == 'true'
+    # Shared with changesets-release.yml. A queue, because a newer build may be the
+    # one that waits.
+    concurrency:
+      group: npm-publish
+      queue: max
+      cancel-in-progress: false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+    outputs:
+      built: ${{ steps.publish.outcome == 'success' }}
+    steps:
+      - name: Check that this commit is still the head of main
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          head="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)"
+          if [[ "$head" == "$GITHUB_SHA" ]]; then
+            echo 'current=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Nothing to do: main has moved on to $head, and the run for that commit takes over."
+          fi
+
+      # $/ is this repository at the commit of this file, not the caller.
+      - name: Publish the tarball
+        id: publish
+        if: steps.head.outputs.current == 'true'
+        uses: $/.github/actions/npm-publish
+        with:
+          artifact-id: ${{ needs.build.outputs.artifact-id }}
+          package: ${{ needs.build.outputs.package }}
+          version: ${{ needs.build.outputs.version }}
+          tag: dev
+          latest-follows-dev: ${{ inputs.latest-follows-dev }}
+
+  failure-issue:
+    name: failure-issue
+    if: ${{ !cancelled() }}
+    needs: [build, npm]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      issues: write
+    steps:
+      - name: Open, update or close the failure issue
+        uses: $/.github/actions/failure-issue
+        with:
+          needs: ${{ toJSON(needs) }}
+          built: ${{ needs.npm.outputs.built }}

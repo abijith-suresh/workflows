@@ -47,7 +47,9 @@ jobs:
           bash .github/actions/gate/gate.test.sh
           bash .github/actions/failure-issue/alert.test.sh
           node --test .github/actions/changeset/check.test.mjs
+          node --test .github/actions/npm-publish/publish.test.mjs
           python3 .github/workflows/ci.test.py
+          python3 .github/workflows/publish.test.py
 
       - name: Run the gate action itself
         uses: ./.github/actions/gate

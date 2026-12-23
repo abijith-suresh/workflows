@@ -1,0 +1,52 @@
+name: npm publish
+description: Publish one checked tarball from an earlier job of the same run, with npm trusted publishing.
+
+# Used by dev-build.yml and changesets-release.yml, in a job with id-token: write
+# that runs no project code. publish.mjs states what it refuses.
+inputs:
+  artifact-id:
+    description: ID of the artifact that holds the tarball
+    required: true
+  package:
+    description: Name the tarball must have
+    required: true
+  version:
+    description: Version the tarball must have
+    required: true
+  tag:
+    description: dev for a dev build, latest for a stable release
+    required: true
+  latest-follows-dev:
+    description: Also move latest to this dev build while latest is not a stable version
+    default: "false"
+outputs:
+  commit:
+    description: Commit that the version on npm was built from (only for latest)
+    value: ${{ steps.publish.outputs.commit }}
+
+runs:
+  using: composite
+  steps:
+    - name: Download the checked tarball
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      with:
+        artifact-ids: ${{ inputs.artifact-id }}
+        path: ${{ runner.temp }}/npm-publish
+
+    # Its own npm is 11.21.3; dist-tags with trusted publishing need 11.21.0.
+    - name: Set up Node.js and npm
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: '26.14.0'
+        package-manager-cache: false
+
+    - name: Publish to npm
+      id: publish
+      shell: bash
+      env:
+        DIRECTORY: ${{ runner.temp }}/npm-publish
+        PACKAGE: ${{ inputs.package }}
+        VERSION: ${{ inputs.version }}
+        TAG: ${{ inputs.tag }}
+        LATEST_FOLLOWS_DEV: ${{ inputs.latest-follows-dev }}
+      run: node "$GITHUB_ACTION_PATH/publish.mjs"
