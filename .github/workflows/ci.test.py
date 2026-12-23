@@ -121,6 +121,8 @@ class Settings(Case):
             ("a gate step that may fail", TEMPLATE.replace("        uses: abijith", "        continue-on-error: true\n        uses: abijith"), only_action),
             ("a gate job that may fail", TEMPLATE.replace("    needs: [ci]\n", "    needs: [ci]\n    continue-on-error: true\n"), only_action),
             ("a gate without the action", TEMPLATE[: TEMPLATE.index("    steps:")] + "    steps:\n      - run: 'true'\n", only_action),
+            ("another action in the gate", TEMPLATE.replace("actions/gate@", "actions/other@"), only_action),
+            ("a second gate step", TEMPLATE + "      - run: 'true'\n", only_action),
             ("a gate without steps", TEMPLATE[: TEMPLATE.index("    steps:")], only_action),
             ("always() and more", TEMPLATE.replace("if: always()", "if: always() && github.actor != 'x'"), skippable),
         ]
@@ -132,7 +134,9 @@ class Settings(Case):
         for ref in ["refs/heads/feat/a@b/c.yml@d", "refs/tags/v1", "refs/pull/12/merge"]:
             with self.subTest(ref):
                 self.check(self.settings(OFF, {"verify": "true"}, ref=f"o/r/.github/workflows/ci.yml@{ref}"), None)
-        self.check(self.settings(OFF, {"verify": "true"}, ref="o/r/.github/workflows/other.yml@refs/heads/x"), "other.yml")
+        for file in ["other.yml", "ci.yml@nightly.yml"]:
+            with self.subTest(file):
+                self.check(self.settings(OFF, {"verify": "true"}, ref=f"o/r/.github/workflows/{file}@refs/heads/x"), f"No such file or directory: '.github/workflows/{file}'")
 
 
 class Result(Case):
