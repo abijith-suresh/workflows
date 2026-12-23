@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.15.0](https://github.com/abijith-suresh/workflows/compare/v0.14.0...v0.15.0) (2026-12-23)
+
+
+### ⚠ BREAKING CHANGES
+
+* **ci:** replace the caller's ci.yml with the template. browser-tests is gone, callers provide the root scripts named at the top of ci.yml, and gate needs if: always(). Browsers are remote: use download.saveAs() instead of path(), and connect scripts that call launch() to PW_TEST_CONNECT_WS_ENDPOINT.
+
+### Features
+
+* **ci:** run every check from one shared workflow ([#77](https://github.com/abijith-suresh/workflows/issues/77)) ([8d48dc2](https://github.com/abijith-suresh/workflows/commit/8d48dc2ecf0343e5c8024f95aeb044acdddae9e9))
+
 ## [0.14.0](https://github.com/abijith-suresh/workflows/compare/v0.13.0...v0.14.0) (2026-12-22)
 
 
