@@ -17,10 +17,10 @@ inputs:
     description: dev for a dev build, latest for a stable release
     required: true
   location:
-    description: Folder of the npm workspace, to read its version on main; needed for latest
+    description: Folder of the npm workspace, to read its package.json on main; needed for latest
     default: ""
   latest-follows-dev:
-    description: Also move latest to this dev build while latest is not a stable version
+    description: Also move latest to this dev build while latest is not a stable version. npm can be minutes behind, so set it only for a package that was never released
     default: "false"
 outputs:
   published:

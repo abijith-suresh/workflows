@@ -75,7 +75,7 @@ class DevPlan(PublishCase):
         for date, day in [("2026-12-23T12:00:00+0000", "20261223"), ("2026-12-23T22:30:00-0500", "20261224")]:
             with self.subTest(date):
                 self.check(self.plan(date, status=status("site", "@owner/cli")), None)
-                self.assertEqual(self.outputs(), {"package": "@owner/cli", "version": f"1.2.0-dev.{day}.52"})
+                self.assertEqual(self.outputs(), {"package": "@owner/cli", "version": f"1.2.0-dev.{day}.52", "source-version": "1.1.0"})
 
     def test_no_release_of_the_package_means_no_version(self):
         for pending in [status(), status(None), status("site"), status("@owner/cli", kind="none")]:
@@ -296,7 +296,7 @@ class Wiring(unittest.TestCase):
     def test_the_published_tarball_is_the_one_that_was_checked(self):
         """Follows artifact, package and version from the plan to npm."""
         for workflow, source, condition, artifact, tag, extra in [
-            (DEV, "build", "steps.plan.outputs.version != ''", "dev-package", "dev", {"latest-follows-dev": "${{ inputs.latest-follows-dev }}"}),
+            (DEV, "build", "steps.plan.outputs.version != ''", "dev-package", "dev", {"latest-follows-dev": "${{ inputs.latest-follows-dev && needs.build.outputs.source-version == '0.0.0' }}"}),
             (RELEASE, "check", "steps.plan.outputs.mode != 'none'", "release-package", "latest", {"location": "${{ needs.check.outputs.location }}"}),
         ]:
             with self.subTest(tag):
@@ -304,20 +304,24 @@ class Wiring(unittest.TestCase):
                 job = workflow["jobs"][source]
                 self.assertEqual(job["steps"][-1], {"name": PACK, "id": "pack", "if": condition, "uses": "$/.github/actions/npm-pack", "with": {**planned, "artifact": artifact}})
                 self.assertEqual(job["steps"][-2]["id"], "plan")
-                outputs = {key: value for key, value in job["outputs"].items() if key not in ["mode", "location"]}
+                outputs = {key: value for key, value in job["outputs"].items() if key not in ["mode", "location", "source-version"]}
                 self.assertEqual(outputs, {**planned, "artifact-id": "${{ steps.pack.outputs.artifact-id }}"})
                 received = {name: "${{ needs.%s.outputs.%s }}" % (source, name) for name in outputs}
                 self.assertEqual(workflow["jobs"]["npm"]["needs"], [source])
                 self.assertEqual(workflow["jobs"]["npm"]["steps"], [{"name": PUBLISH, "id": "publish", "uses": "$/.github/actions/npm-publish", "with": {**received, "tag": tag, **extra}}])
         for name in ["mode", "location"]:
             self.assertEqual(RELEASE["jobs"]["check"]["outputs"][name], "${{ steps.plan.outputs.%s }}" % name)
+        self.assertEqual(DEV["jobs"]["build"]["outputs"]["source-version"], "${{ steps.plan.outputs.source-version }}")
 
         check, upload = ACTIONS["npm-pack"]["runs"]["steps"]
-        self.assertEqual(set(check) | set(upload), {"name", "id", "shell", "env", "run", "uses", "with"})
+        self.assertEqual((set(check), set(upload)), ({"name", "shell", "env", "run"}, {"name", "id", "uses", "with"}))
+        self.assertEqual(upload["id"], "upload")
         self.assertEqual(check["env"]["DIRECTORY"], upload["with"]["path"])
         self.assertEqual((upload["with"]["name"], upload["with"]["retention-days"]), ("${{ inputs.artifact }}", 7))
         self.assertEqual(ACTIONS["npm-pack"]["outputs"]["artifact-id"]["value"], "${{ steps.upload.outputs.artifact-id }}")
-        download, _, publish = ACTIONS["npm-publish"]["runs"]["steps"]
+        download, setup, publish = ACTIONS["npm-publish"]["runs"]["steps"]
+        self.assertEqual((set(download), set(setup), set(publish)), ({"name", "uses", "with"}, {"name", "uses", "with"}, {"name", "id", "shell", "env", "run"}))
+        self.assertEqual(publish["id"], "publish")
         self.assertEqual(download["with"], {"artifact-ids": "${{ inputs.artifact-id }}", "path": publish["env"]["DIRECTORY"]})
         for step, names in [(check, ["PACKAGE", "VERSION"]), (publish, ["PACKAGE", "VERSION", "TAG", "LOCATION", "LATEST_FOLLOWS_DEV"])]:
             for name in names:
@@ -329,6 +333,17 @@ class Wiring(unittest.TestCase):
         self.assertEqual(RELEASE["jobs"]["npm"]["outputs"], {"commit": "${{ steps.publish.outputs.commit }}"})
         for name in ["published", "commit"]:
             self.assertEqual(ACTIONS["npm-publish"]["outputs"][name]["value"], "${{ steps.publish.outputs.%s }}" % name)
+
+    def test_the_release_gets_the_published_commit_and_the_checked_notes(self):
+        notes, release = RELEASE["jobs"]["github-release"]["steps"]
+        self.assertEqual((set(notes), set(release)), ({"name", "uses", "with"}, {"name", "shell", "env", "run"}))
+        self.assertEqual(notes["with"], {"artifact-ids": "${{ needs.check.outputs.artifact-id }}"})
+        self.assertEqual(release["env"], {
+            "GH_TOKEN": "${{ github.token }}",
+            "GH_REPO": "${{ github.repository }}",
+            "TAG": "${{ needs.check.outputs.package }}@${{ needs.check.outputs.version }}",
+            "COMMIT": "${{ needs.npm.outputs.commit }}",
+        })
 
     def test_the_version_pull_request_only_follows_main(self):
         head, update = RELEASE["jobs"]["version-pr"]["steps"][-2:]

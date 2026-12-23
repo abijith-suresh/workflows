@@ -14,7 +14,7 @@ on:
   workflow_call:
     inputs:
       latest-follows-dev:
-        description: Also move latest to each dev build, until the first stable release
+        description: Also move latest to each dev build, only while the package's version on main is 0.0.0, so never released
         type: boolean
         default: false
 
@@ -31,6 +31,7 @@ jobs:
     outputs:
       package: ${{ steps.plan.outputs.package }}
       version: ${{ steps.plan.outputs.version }}
+      source-version: ${{ steps.plan.outputs.source-version }}
       artifact-id: ${{ steps.pack.outputs.artifact-id }}
     steps:
       - name: Check out caller repository
@@ -50,7 +51,9 @@ jobs:
         id: plan
         shell: bash
         run: |
-          package="$(npm query .workspace | jq -er 'map(select(.private != true)) | if length == 1 then .[0].name else error("expected one public workspace") end')"
+          workspace="$(npm query .workspace | jq -ec 'map(select(.private != true)) | if length == 1 then .[0] else error("expected one public workspace") end')"
+          package="$(jq -er .name <<< "$workspace")"
+          source="$(jq -er .version <<< "$workspace")"
           npm exec -- changeset status --output "$RUNNER_TEMP/status.json"
           next="$(jq -er --arg name "$package" '[.releases[] | select(.name == $name and .type != "none") | .newVersion] | first // ""' "$RUNNER_TEMP/status.json")"
           if [[ -z "$next" ]]; then
@@ -59,8 +62,7 @@ jobs:
           fi
           # The commit date, not today's, so that a rerun gets the same version.
           date="$(TZ=UTC git log -1 --format=%cd --date=format-local:%Y%m%d)"
-          echo "package=$package" >> "$GITHUB_OUTPUT"
-          echo "version=$next-dev.$date.$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "package=$package" "version=$next-dev.$date.$GITHUB_RUN_NUMBER" "source-version=$source" >> "$GITHUB_OUTPUT"
 
       # $/ is this repository at the commit of this file, not the caller.
       - name: Check and upload the package
@@ -98,7 +100,8 @@ jobs:
           package: ${{ needs.build.outputs.package }}
           version: ${{ needs.build.outputs.version }}
           tag: dev
-          latest-follows-dev: ${{ inputs.latest-follows-dev }}
+          # Not from npm, which may not show a first stable release yet.
+          latest-follows-dev: ${{ inputs.latest-follows-dev && needs.build.outputs.source-version == '0.0.0' }}
 
   failure-issue:
     name: failure-issue

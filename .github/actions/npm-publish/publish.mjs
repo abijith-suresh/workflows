@@ -56,18 +56,20 @@ function isNewerDev(other) {
 function superseded(alreadyThere, tags) {
   if (TAG === "dev" && isNewerDev(tags.dev)) return `npm already has the newer ${tags.dev}`;
   if (TAG === "latest" && alreadyThere) return undefined;
-  const head = github("git/ref/heads/main", "--jq", ".object.sha").trim();
-  if (head === GITHUB_SHA) return undefined;
-  if (TAG === "dev") return `main has moved on to ${head}`;
-
-  // Other pull requests may merge while the checks run, so only the version counts.
-  const { version } = JSON.parse(github(`contents/${LOCATION}/package.json?ref=${head}`, "-H", "Accept: application/vnd.github.raw+json"));
-  if (typeof version !== "string") throw new Error(`no version in ${LOCATION}/package.json on main`);
-  if (version === VERSION) return undefined;
-  if (GITHUB_RUN_ATTEMPT !== "1") {
-    throw new Error(`not published: main has version ${version} now. If an earlier attempt did publish ${VERSION}, run this again once npm shows it`);
+  if (TAG === "dev") {
+    const head = github("git/ref/heads/main", "--jq", ".object.sha").trim();
+    return head === GITHUB_SHA ? undefined : `main has moved on to ${head}`;
   }
-  return `main has version ${version} now`;
+
+  // Other pull requests may merge while the checks run, so only the package counts.
+  const main = JSON.parse(github(`contents/${LOCATION}/package.json?ref=refs/heads/main`, "-H", "Accept: application/vnd.github.raw+json"));
+  if (typeof main.version !== "string") throw new Error(`no version in ${LOCATION}/package.json on main`);
+  if (main.name === PACKAGE && main.version === VERSION && main.private !== true) return undefined;
+  const found = `main has ${main.private === true ? "the private " : ""}${main.name}@${main.version} now`;
+  if (GITHUB_RUN_ATTEMPT !== "1") {
+    throw new Error(`not published: ${found}. If an earlier attempt did publish ${VERSION}, run this again once npm shows it`);
+  }
+  return found;
 }
 
 /** The release tag has to point at the commit in the provenance, which may be an earlier one. */

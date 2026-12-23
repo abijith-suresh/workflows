@@ -79,9 +79,9 @@ second one publishes that same file without running project code. Set up:
    repository lets GitHub Actions create pull requests, but CI does not start on
    it.
 
-For dev builds only, leave out the `release` job. Until the first stable
-release, `latest-follows-dev: true` also moves `latest` to each dev build, so that
-a plain `npx <package>` is not stale. The trusted publisher must then allow
+For dev builds only, leave out the `release` job. While the package's version on
+main is `0.0.0`, `latest-follows-dev: true` also moves `latest` to each dev build,
+so that a plain `npx <package>` is not stale. The trusted publisher must then allow
 `npm dist-tag` too.
 
 A failed run is safe to run again: it skips what npm already has and finishes the

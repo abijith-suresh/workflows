@@ -23,7 +23,7 @@ const slsa = (commit) => ({
   },
 });
 
-function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", dev = "1.2.0-dev.20261222.6", head = HERE, onMain = { version }, attempt = "1", published = [], tarballs = [{}], attestations = [{ predicateType: "other" }, slsa(EARLIER)], status = 200, npm = 0 }) {
+function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", dev = "1.2.0-dev.20261222.6", head = HERE, onMain = {}, attempt = "1", published = [], tarballs = [{}], attestations = [{ predicateType: "other" }, slsa(EARLIER)], status = 200, npm = 0 }) {
   const dir = mkdtempSync(join(tmpdir(), "npm-publish-"));
   try {
     const packed = join(dir, "packed");
@@ -46,13 +46,13 @@ function run({ version = DEV, tag = "dev", follow = "false", latest = "1.1.0", d
     mkdirSync(join(dir, "bin"));
     writeFileSync(join(dir, "bin/npm"), `#!/bin/sh\necho "$@" >> "$CALLS"\nexit ${npm}\n`);
     // Only these two questions have an answer, and an empty one fails.
-    writeFileSync(join(dir, "main.json"), JSON.stringify(onMain));
+    writeFileSync(join(dir, "main.json"), JSON.stringify({ name: NAME, version, ...onMain }));
     writeFileSync(
       join(dir, "bin/gh"),
       `#!/bin/sh
        case "$*" in
          "api repos/owner/cli/git/ref/heads/main --jq .object.sha") [ -n "${head}" ] && echo "${head}" ;;
-         "api repos/owner/cli/contents/apps/cli/package.json?ref=${LATER} -H Accept: application/vnd.github.raw+json") ${onMain ? `cat "${dir}/main.json"` : "exit 1"} ;;
+         "api repos/owner/cli/contents/apps/cli/package.json?ref=refs/heads/main -H Accept: application/vnd.github.raw+json") ${onMain ? `cat "${dir}/main.json"` : "exit 1"} ;;
          *) exit 1 ;;
        esac`
     );
@@ -104,6 +104,7 @@ for (const [name, options, calls, output = ""] of [
   ["a rerun with nothing left publishes nothing", { follow: "true", latest: DEV, dev: DEV }, []],
   ["a stable release is published under latest", { version: "1.10.0", tag: "latest", latest: "1.9.0" }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
   ["a first stable release follows dev builds", { ...stable, latest: DEV, dev: DEV }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
+  ["a stable release of a package that says it is not private", { ...stable, onMain: { private: false } }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
   ["a stable release after an unrelated merge", { ...stable, head: LATER }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
   ["a rerun of a stable release after an unrelated merge", { ...stable, head: LATER, attempt: "2" }, [PUBLISH("cli.tgz", "latest")], `${PUBLISHED}commit=${HERE}\n`],
   ["a published release keeps the commit it was built from", { ...stable, published: ["1.2.0"] }, [], `commit=${EARLIER}\n`],
@@ -122,8 +123,10 @@ for (const [name, options, calls, output = ""] of [
 for (const [name, options, reason] of [
   ["a dev build when main has moved on", { head: LATER }, `main has moved on to ${LATER}`],
   ["a published dev build when main has moved on", { ...FOLLOW, dev: DEV, published: [DEV], head: LATER }, `main has moved on to ${LATER}`],
-  ["a stable release that was reverted", { ...stable, head: LATER, onMain: { version: "1.1.0" } }, "main has version 1.1.0 now"],
-  ["a stable release when main has a newer one", { ...stable, head: LATER, onMain: { version: "1.3.0" } }, "main has version 1.3.0 now"],
+  ["a stable release that was reverted", { ...stable, head: LATER, onMain: { version: "1.1.0" } }, `main has ${NAME}@1.1.0 now`],
+  ["a stable release when main has a newer one", { ...stable, head: LATER, onMain: { version: "1.3.0" } }, `main has ${NAME}@1.3.0 now`],
+  ["a stable release when main has another package there", { ...stable, onMain: { name: "@owner/other" } }, "main has @owner/other@1.2.0 now"],
+  ["a stable release when the package is private on main", { ...stable, onMain: { private: true } }, `main has the private ${NAME}@1.2.0 now`],
   ["run 7 after run 8", { ...FOLLOW, dev: "1.2.0-dev.20261223.8" }, "npm already has the newer 1.2.0-dev.20261223.8"],
   ["run 7 after run 10", { ...FOLLOW, dev: "1.2.0-dev.20261223.10" }, "npm already has the newer 1.2.0-dev.20261223.10"],
   ["a rerun of run 7 after run 8", { ...FOLLOW, dev: "1.2.0-dev.20261223.8", published: [DEV] }, "npm already has the newer"],
@@ -159,9 +162,8 @@ for (const [name, options, message] of [
   ["a stable version older than latest", { version: "1.9.0", tag: "latest", latest: "1.10.0" }, "1.9.0 is older than the current latest, 1.10.0"],
   ["an npm registry that is down", { status: 503 }, "npm answered 503"],
   ["an unknown head of main", { head: "" }, "Command failed: gh api"],
-  ["an unknown head of main, stable", { ...stable, head: "" }, "Command failed: gh api"],
   ["an unknown version on main", { ...stable, head: LATER, onMain: null }, "Command failed: gh api"],
-  ["a package.json on main without a version", { ...stable, head: LATER, onMain: { name: NAME } }, "no version in apps/cli/package.json on main"],
+  ["a package.json on main without a version", { ...stable, onMain: { version: undefined } }, "no version in apps/cli/package.json on main"],
   ["a rerun that cannot tell whether an earlier attempt published", { ...stable, head: LATER, onMain: { version: "1.3.0" }, attempt: "2" }, "run this again once npm shows it"],
   ["a published release while npm does not show its provenance", { ...stable, published: ["1.2.0"], attestations: null }, "does not show its provenance yet"],
   ["a published release while npm shows only half of it", { ...stable, published: ["1.2.0"], attestations: [{ predicateType: "other" }] }, "does not show its provenance yet"],
