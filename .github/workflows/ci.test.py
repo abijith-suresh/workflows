@@ -155,6 +155,17 @@ class Result(Case):
 
 
 class Wiring(Case):
+    def test_only_one_job_per_os_saves_the_package_cache(self):
+        writer = step("verify", "Cache packages")
+        self.assertTrue(writer["uses"].startswith("actions/cache@"))
+        for job in ["windows", "macos"]:
+            self.assertEqual(step(job, "Cache packages"), writer)
+        for job in ["browser", "minimum-node"]:
+            with self.subTest(job=job):
+                reader = step(job, "Cache packages")
+                self.assertEqual(reader["with"], writer["with"])
+                self.assertEqual(reader["uses"], writer["uses"].replace("cache@", "cache/restore@"))
+
     def test_result_covers_every_job(self):
         others = set(JOBS) - {"result"}
         self.assertEqual(set(JOBS["result"]["needs"]), others)

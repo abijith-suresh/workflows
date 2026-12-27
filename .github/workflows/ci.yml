@@ -136,7 +136,7 @@ jobs:
       - &cache
         name: Cache packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
+        with: &package-cache
           # npm on Windows uses the AppData folder.
           path: |
             ~/.npm
@@ -183,7 +183,11 @@ jobs:
     steps:
       - *checkout
       - *tools
-      - *cache
+      # Verify saves this Linux key. Shards can restore it without competing to save it.
+      - &restore-cache
+        name: Cache packages
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with: *package-cache
       - *install
 
       - name: Build
@@ -300,7 +304,7 @@ jobs:
     steps:
       - *checkout
       - *tools
-      - *cache
+      - *restore-cache
       - *install
 
       - name: Build and pack with the development tools
